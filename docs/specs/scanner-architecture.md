@@ -1,6 +1,6 @@
 # MyGo + Go 扫描器架构
 
-更新日期：2026-11-22。本文维护扫描器的平台边界、会话和结果语义。首版支持范围见第 6 节，Windows 实扫、安装和测试渠道升级的结论见[实施清单 M4](scanner-implementation-plan.md#m4双平台交付验收)。
+本文维护扫描器的平台边界、会话和结果语义。首版支持范围见第 6 节，Windows 实扫、安装和测试渠道升级的结论见[实施清单 M4](scanner-implementation-plan.md#m4双平台交付验收)。
 
 本文维护公共架构：模块边界、应用层与会话契约、OCR 集成要求、结果与存储语义、首版范围、验收与成本。专项细节由 T1–T7 和 [JSON/CSV v2](scan-json-format.md) 维护，实施顺序见[首版实施清单](scanner-implementation-plan.md)，背景见 [Handoff](../scanner-handoff.md)。
 
@@ -209,7 +209,7 @@ ZZZ 侧消费这些约束的遍历骨架（页面匹配契约、导航状态机�
 
 darwin 上 `File.Sync` 使用 `F_FULLFSYNC`；完整的设备缓存屏障只在支持该操作的文件系统上成立（当前为 HFS、FAT、UDF、APFS）。SMB 等返回 `ENOTSUP` 时，Go 按既有策略降级为 `fsync`，仍继续写代次，但不再有完整设备缓存屏障。Apple [fcntl(2)](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fcntl.2.html) 说明 `F_FULLFSYNC` 会排空同一设备的写队列并作为屏障，此前在同一设备上 `fsync` 的数据在返回时已持久化。Windows 无可靠的目录刷新原语，依赖文件同步与文件系统元数据日志。部分平台（如 Linux）的 `fsync` 失败后重试可能返回成功但数据已丢失；恢复时重算证据哈希会发现并回退到上一代次。
 
-访问账目、物品记录和计数来自同一检查点快照。取消、故障或中断时，已分配访问号但未接纳 S 级、也未确认非 S 跳过的访问转为 `unresolved`（无品质依据用 `unknown`，`sequence=null`）；已接纳的 `capturedS` 不变，只把其排队或运行任务标为中断未处理。访问与物品无法对账的检查点无效，回退上一代次。（实现状态：逐访问账目与 `unresolved` 持久化尚未落地；当前检查点只保存已接纳访问的 `visitIndex` 与不透明的 `observedScope`，对账校验待实现。）
+访问账目、物品记录和计数来自同一检查点快照。取消、故障或中断时，已分配访问号但未接纳 S 级、也未确认非 S 跳过的访问转为 `unresolved`（无品质依据用 `unknown`，`sequence=null`）；已接纳的 `capturedS` 不变，只把其排队或运行任务标为中断未处理。访问与物品无法对账的检查点无效，回退上一代次。（实现状态：检查点已在会话外壳中结构化持久化 `positionLedger` 并在加载时与覆盖结论交叉校验，遍历格位账目（含 `unresolved`；驱动仓库另含 `outOfScope` 与 `empty`）随 `observedScope.positions[].slotLedger` 保存，已接纳条目载荷保存 `visitIndex`；记录层独立的逐访问账目结构与加载期逐访问对账校验待实现。）
 
 导出读取已保存的固定修订；未保存修改先保存或显示阻塞原因。首版只导出可用数据 JSON 与 CSV，二者来自同一修订和同一批记录，都不含截图；不提供 ZIP、archive 视图或档案导入导出。可用数据带筛选方式、来源会话和排除数量，不标作完整库存，消费方不得据此删除未出现物品。文件用途与操作见 [T6](t6-review-export-workflow.md#3-保存重新查看与导出建议)，格式见 [JSON/CSV v2](scan-json-format.md)；外部工具接入有具体需求时再评估（用户 2026-10-16 确认）。
 
@@ -269,11 +269,11 @@ Youkai/
 - **显示配置。** Windows 本地客户端开放 1920×1080 实际客户区。其他尺寸或窗口超出屏幕时，预检拒绝开始并提示调整。macOS 云客户端已有的 1164×762 配置保留供后续版本使用。见 [T2 第 3.2 节](t2-platform-capture-input.md#32-可验收的窄显示配置候选)与[显示档位决定](../decisions/2026-10-28-scanner-rearchitecture.md#2026-11-02-windows-本地客户端决定)。
 - **实体与语言：** 仅识别简体中文游戏界面；S 级驱动盘 1–6 号位、0–15 级、固定资料版本全部套装，已装备与未装备均覆盖。youkai 自身界面与说明也仅提供简体中文。稀有度是范围约束，不可改成 A/B；画面无法确认品质时保留异常证据。
 - **管理状态和装备。** `managementState` 是必需字段，可为 `locked`、`discarded`、`none`，未读到或冲突时为 `null`。`equipped` 和装备者 `agentId` 可选。字段以 [JSON v2 契约](scan-json-format.md#3-一件驱动盘)为准，读取路径见 [T5](t5-zzz-inventory-traversal.md#4-一件物品何时可以进入识别队列)。
-- **操作起点：** Windows 安装版接入“驱动仓库”页（9×4 混排、右侧详情），一次完成筛选重置、勾选 S、回顶并遍历混排列表。两种入口都不操作排序控件；驱动仓库的页面与号位门禁见 [T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)。目标识别按进程映像名枚举运行中的客户端窗口（Windows 本地客户端为 `ZenlessZoneZero.exe`，窗口类 `UnityWndClass` 作为筛选提示）。目标选择与完整预检以 [T2 §3.2](t2-platform-capture-input.md#windows-扫描前预检w2b权威说明) 为准，准备页见 [08 §1.1](../design/uiux-2026-11/08-screens.md#11-准备检查清单)：初次唯一候选直接选中，选中不会自动开始扫描；多候选、旧实例失效或用户显式“更换目标”后，须显式选择。选中项向会话传完整可执行文件路径、窗口句柄、PID 与进程启动时间；开始时仍核验完整身份并执行完整预检，真正输入前仍复核许可、目标和几何条件。遍历范围见 [T5](t5-zzz-inventory-traversal.md#1-推荐路径与范围)。
+- **操作起点。** 用户手动打开独立「驱动仓库」，随后由安装版准备范围、回顶并遍历。见 [T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)。窗口发现、目标确认和输入许可见 [T2 §3.2](t2-platform-capture-input.md#windows-扫描前预检w2b权威说明)。
 - **完整操作链：** 检查仓库 → 确认范围与前台说明 → 注册停止方式 → 让游戏获得焦点（youkai 窗口留在原地，不隐藏；2026-11-03 用户决定，见 [UI/UX 重设计第一阶段 P-09](../design/uiux-2026-11/06-proposals-and-phase2.md#1-功能提案)） → 扫描至范围结束 → 收尾保存 → 浏览全部结果、对照截图校对 → 导出 JSON/CSV 并能在本机重新打开历史。总数未知时不显示百分比。
-- **异常闭环：** 不支持的布局在输入前拒绝；会话致命故障（已不在仓库页/驱动仓库页（页面无法验证）、失焦、窗口替换、几何变化、权限、云断连、存储或运行库故障、取消、扫描中筛选、排序标签或布局的可观察变化）停止并保留已完成条目和原因；位置准备失败（筛选面板打不开、重置或 S 未生效、回顶无法确认、转盘切不到该位置）在动作重试后仍失败，或位置级位置证明失败，只把该位置标为不完整并继续后续位置；物品局部只重访尚未确认采集的失败；有界恢复不跨重启，也不等于自动续扫。见[决策 §4.6](../decisions/2026-10-28-scanner-rearchitecture.md#46-k5故障分级) 与 [T5](t5-zzz-inventory-traversal.md#5-滚动衔接重复物品与末尾)。当前实现的重访和首视口重建边界见 T5 §4–§5。
+- **异常闭环。** 布局或安全条件未通过时禁止输入。已开始的会话因失焦、几何变化或存储故障等停止时，保留已接纳结果及原因。单页驱动仓库的停止与覆盖见 [T5 §8.6](t5-zzz-inventory-traversal.md#86-账目补扫与覆盖)，转盘入口的局部降级见 [T5 §5](t5-zzz-inventory-traversal.md#5-滚动衔接重复物品与末尾)。
 - **交付形式：** 首版只交付 Windows 安装包，随附模型、字典和运行库；无需开发环境即可安装；资源就绪后断网可对固定图片识别和导出。Mac DMG 移出首版、留待后续版本（2026-11-03 用户决定，范围见本节“平台与客户端”）。不走官方渠道、不以付费签名或公证为前提，见 [T7](t7-public-release-acceptance.md)。
-- **自动更新：** 首版包含（2026-10-16 确认）。使用 MyGo v0.10.0 内置更新（[固定更新文档](https://github.com/egoist/mygo/blob/ebde9399baf2734b3361856a53f4036859973d1d/docs/updates.md)），从 GitHub Releases（`LoTwT/youkai`）获取用 MyGo 更新密钥签名的版本；更新公钥自 0.0.1 起随包内置（晚加需用户手动重装一次），更新私钥由用户本人生成并保管在密码管理器与 GitHub Actions secrets，不进仓库。扫描进行中不安装更新，须收尾保存后再安装；测试版与正式版的更新渠道用 `updates.tagPrefix`（`test-v` / `v` 标签）分开，版本规则、发布 workflow 与发布后验证见[发布与自动更新](../release.md)。macOS ad-hoc 签名下更新后录屏/辅助功能权限可能需重新授予；该平台随后续版本交付时再实测并写进说明。
+- **自动更新。** 应用用 MyGo 检查并安装已签名的更新，测试和正式渠道独立。扫描、收尾或待重试保存期间禁止安装。渠道和构建规则见[发布指南](../release.md)。
 - **浏览器入口：** 网页唤起桌面应用，按第 2 节验收；浏览器内界面只答复了可行性，不在首版范围。
 
 首版不纳入：第二款游戏、后台遮挡扫描、多客户端并发、动态插件、GPU、云 OCR、自动库存删除同步和跨重启续扫。
@@ -299,7 +299,7 @@ Youkai/
 
 管理状态的三态互斥已确认：盘格右下角红色垃圾桶为 `discarded`，灰色锁为 `locked`，无图标为 `none`；顶部“拆解”左侧指示只确认锁定/未锁定维度，不能区分弃置与无标记。锁定角标带有闪光动画，单帧可能漏检；多帧采样与颜色加形状分类是 PR 6a 的待验证项，不能写成已确认可靠。装备者身份匹配依赖 fairy 代理人头像资料，实拍一致性与缺失头像仍待 PR 6b 验证。图标识别与头像匹配复用当前物品截图，归游戏适配器。v2 字段策略把 `equipped` 设为可选：装备状态或装备者未解析只保留 warning，不阻止自动接受或可用导出；管理状态仍为必需字段。`fieldPolicy` 固定按 [JSON 字段策略](scan-json-format.md#3-一件驱动盘)执行。
 
-主词条候选（以 [fairy 标准化资料](../../../fairy/docs/specs/data/panel-attributes.md#音擎与驱动盘)为参考）：
+主词条候选（以 `fairy` 仓库 `docs/specs/data/panel-attributes.md` 的“音擎与驱动盘”一节为参考）：
 
 | 槽位 | 主词条候选 |
 | --- | --- |
@@ -316,7 +316,7 @@ Youkai/
 
 用户决定（2026-10-16）：校验规则从 fairy 取用所需部分，不整体搬运 fairy 资料；数值“识别到什么就是什么”，不建立逐等级数值表。词条行的解析规则由用户于 2026-10-18 定案，作为权威规则写在下方“词条行解析规则”，T3/T5 引用本节即可。
 
-首版校验只覆盖以下内容。所需资料写成 `internal/game/zzz/` 中的 Go 资料表（套装与代理人的 fairy 数值 ID 和中文名，各词条中文名，各槽位允许的主词条类型与单位，十种副词条类型与单位），从 fairy 固定版本的公开资料（[消费契约](../../../fairy/docs/specs/data/consumption.md)、[驱动盘词条定义](../../../fairy/packages/data/definitions/attributes/drive-disc-affixes.json)）复制一次，文件头注明 fairy 版本、提交和取用日期。不做单独的 JSON 资源或生成脚本；游戏新增套装或代理人时对照 fairy 手动补充并递增表的修订号，更新变得频繁时再考虑脚本。套装与代理人直接使用 fairy 数值 ID（如河豚电音 `31100`、耀嘉音 `1311`），发布后不变。
+首版校验只覆盖以下内容。所需资料写成 `internal/game/zzz/` 中的 Go 资料表（套装与代理人的 fairy 数值 ID 和中文名，各词条中文名，各槽位允许的主词条类型与单位，十种副词条类型与单位），从 fairy 固定版本的公开资料（`docs/specs/data/consumption.md` 和 `packages/data/definitions/attributes/drive-disc-affixes.json`）复制一次，文件头注明 fairy 版本、提交和取用日期。不做单独的 JSON 资源或生成脚本；游戏新增套装或代理人时对照 fairy 手动补充并递增表的修订号，更新变得频繁时再考虑脚本。套装与代理人直接使用 fairy 数值 ID（如河豚电音 `31100`、耀嘉音 `1311`），发布后不变。
 
 - 套装与代理人名称能解析到资料中的 fairy 数值 ID；
 - 槽位与主词条类型的合法组合，副词条属于十种类型之一且不重复；
@@ -331,7 +331,7 @@ Youkai/
 - **词条行拆分＝表驱动＋辅助规则。** 对行文本按内置词条名表做最长前缀匹配拆出名称，名称栏与数值栏之间有无空格不影响结果（识别模型不输出两栏间的空格）。名称后若紧跟 `+` 与一个 1–5 的数字，则为副词条强化档位（每 3 级触发一次副词条提升、+15 封顶共 5 次，档位只有一位数字）；`+0`、`+6` 等越界或 `+` 后无数字视为识别异常，保留原文与问题，不猜。其余部分为数值（非负十进制、可带小数），行尾 `%` 决定百分比单位。生命值/攻击力/防御力存在固定值与百分比两种同名词条，靠单位区分身份；单位与词条类型的合法性以资料表为准做交叉校验。拆不开或校验不符：保留原始文本与问题，不取最近合法值。
 - **强化档位作为原始观测保存。** 副词条画面显示 `+N` 记 N，无 `+N` 记 0，行存在但未读出为 null；主词条无此字段。不做任何数值或强化次数推算（“不按等级核对具体数值”维持不变），以后若引入推算则标为派生值。
 
-套装名行按 `套装名[N]`（半角括号）拆出套装名与槽位，等级行按 `等级N/15` 解析且分母须为 15；Windows 独立仓库的零级实拍使用 `等级00/15`，解析器只额外接受这个两位零形式并得到 level 0，`等级0/15`、`等级15/15` 继续有效；`01`–`09`、更多位填零、填零分母和异常分母仍保留原文与问题，未经样本不扩大。结构不符同样保留原文与问题。词条中文名以资料表为单一事实来源：生命值、攻击力、防御力、暴击率、暴击伤害、穿透值、穿透率、异常精通由 `internal/recognition/testdata` 的 6 盘样本实证；5 号位六种伤害加成与 6 号位三种属性（异常掌控、冲击力、能量自动回复）已于 2026-10-19 macOS 实测轮逐名核实（详情页与筛选面板双证据，见[M2 样本采集轮报告](../reports/2026-10-19-m2-macos-sample-round.md)）：物理与以太不带“属性”二字（物理伤害加成、以太伤害加成），火/冰/电/风为“X属性伤害加成”——首版按元素统一格式记录的“以太属性伤害加成”系误记，已随该轮修正。百分比主词条详情页不带“百分比”字样（如“攻击力 7.5%”），与固定值同名、仅靠 % 区分，与上述按单位拆分的规则一致。
+套装名行按 `套装名[N]`（半角括号）拆出套装名与槽位，等级行按 `等级N/15` 解析且分母须为 15；分子接受一位或两位数字（含 Windows 独立仓库的 `00`–`09`），3 位及以上补零、补零分母、越界分子和异常分母仍保留原文与问题。结构不符同样保留原文与问题。词条中文名以资料表为单一事实来源：生命值、攻击力、防御力、暴击率、暴击伤害、穿透值、穿透率、异常精通由 `internal/recognition/testdata` 的 6 盘样本实证；5 号位六种伤害加成与 6 号位三种属性（异常掌控、冲击力、能量自动回复）已于 2026-10-19 macOS 实测轮逐名核实（详情页与筛选面板双证据，见[M2 样本采集轮报告](../reports/2026-10-19-m2-macos-sample-round.md)）：物理与以太不带“属性”二字（物理伤害加成、以太伤害加成），火/冰/电/风为“X属性伤害加成”——首版按元素统一格式记录的“以太属性伤害加成”系误记，已随该轮修正。百分比主词条详情页不带“百分比”字样（如“攻击力 7.5%”），与固定值同名、仅靠 % 区分，与上述按单位拆分的规则一致。
 
 与 fairy 只通过公开数据和导出文件衔接：不在 Go 程序中运行 Node，不导入私有 shared，不修改 fairy。Enka 的[接口文档](https://github.com/EnkaNetwork/API-docs/blob/88fc20697fda924430943434c11e0c45eb39509f/docs/zzz/api.md#equipment)可作字段交叉参考，但首版仍是可见画面扫描。
 
@@ -349,23 +349,17 @@ Youkai/
 - **证据与边界：** `testdata/winlocal` 从 1920、2560、1280 三档原生截图按现有掩码约定生成夹具，覆盖仓库页、格位占用（含空格）、选中框、转盘位置和漏斗状态；三档在不使用档位覆盖的情况下均通过。`testdata/winlocal-w3a` 另存 W3a 的小裁剪，覆盖排序区域、面板探针和滑块两端。`ScaledLayout(ReferenceLayout(), macTransform)` 与 `MacCloudLayout()` 逐字段比较，所有参与比较的字段均 ≤3 px；列表视口按 1920 原图的纹理面板实测为 x 70–596、y 115–971，与 mac 推导值一致。管理状态、头像和顶部指示缺少带标签的 Windows 样本，未作为本模型结论。
 - **档位状态：** 列出档位不等于开放档位；每个档位仍需单独完成同一客户端的实机字段验收，架构“不按比例换算宣布支持”的原则继续有效。
 
+### Windows 本地客户端的布局接线
+
+Windows 安装版默认使用 `PageDriveStorage`，固定目标的开发转盘入口使用 `PageWarehouse`。两者的记录标识均为 `windowsLocal`。运行方式见[开发指南](../development.md#开发遍历与-windows-默认入口)，支持条件、动作和遍历证据见 [T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)。
+
+控制器在平台预检接受档位并经 `LockBaseline` 锁定几何之后、构造 `Inventory` 之前，通过 `platform.ClientAreaReporter` 取得实测客户区。驱动仓库用 `WindowsStorageProfileFor` 选择布局，转盘入口用 `WindowsLocalProfileFor`。两处入口均拒绝未开放档位。预检与开始前激活见 [T2](t2-platform-capture-input.md)。
+
+构造 profile 时记录档位、客户区、缩放比例、布局名、排序模板、范围证明要求和时序来源。保存的 `observedScope.layout` 也包含布局与档位标识。
+
 ### Windows 本地客户端遍历状态（1920x1080 首次全量真机扫描完成，时序未标定）
 
-2026-11-02 的 W2c 把 Windows 本地客户端接入了 `YOUKAI_GAME_SOURCE=traverse`；同日的 W3b 把 [W3a 样本轮](../reports/2026-11-02-windows-local-sample-round.md)的离线结论落入布局、模板与测试；同日以 dev 构建 `890e573` 完成一次 1920×1080 全量真机扫描，数据与限制见 [Windows 本地客户端 1920×1080 全量真机扫描报告](../reports/2026-11-02-windows-local-field-acceptance.md)。本节是 Windows 本地客户端遍历状态的唯一权威说明；预检顺序与故障码见 [T2 §3.2](t2-platform-capture-input.md#windows-扫描前预检w2b权威说明)，开发运行方式见[开发指南](../development.md)。
-
-- **入口条件。** Windows 安装版默认接入 `PageDriveStorage`（`WindowsStorageProfileFor`）。开发用 `YOUKAI_GAME_SOURCE=traverse`、`YOUKAI_GAME_CLIENT=local` 和 `YOUKAI_GAME_EXE` 可使用转盘入口（`WindowsLocalProfileFor`）和固定窗口。两者的记录标识均为 `windowsLocal`，见[开发指南](../development.md)。Windows 云客户端的遍历仍缺少视频矩形测量，预检拒绝该模式。两种客户端均支持开发用 `observe`。
-- **布局选择时机：** 布局必须来自平台预检实际测得的客户区，因此选择发生在预检接受档位并锁定基线（`LockBaseline`）之后、构造 `Inventory` 之前：控制器经可选会话能力 `platform.ClientAreaReporter` 取得锁定时的客户区，驱动仓库调用 `WindowsStorageProfileFor`（只打开 1920×1080）；驱动盘仓库调用 `WindowsLocalProfileFor` 生成 `ClientRectTransform` → `ScaledLayout(ReferenceLayout(), t)` 与 `ScaledCalibration(ReferenceCalibration(), s)`。接线不在预检前猜测档位，也不绕过 W2b 的预检。
-- **驱动仓库 profile。** `StorageLayout()` 是本页面的独立布局：9×4 混排、右侧详情、卡片左上号位、无转盘；`StorageCalibration()` 复用共享滚动/详情阈值并替换本页面的占用、选择和滚动条参数。正常前进通过 `platform.InputScroll` 发送三格滚轮，回顶为 `+3`，末尾复检为独立的 `-1`；滚轮在串行 actor 内与拖拽首批一样重测几何，真实位移仍由两端同向移动、方向与行位移一致的滑块行程与卡片徽标重叠验证；顶部/末端复检还要求滑块两边静止，不使用单边移动后的 MAD Stationary。该入口固定使用 `ScrollEvidenceMatcher`，`YOUKAI_SCROLL_MATCHER=legacy` 只保留给旧 warehouse。卡片、详情独立徽标与标题 `[N]` 的号位门禁、旧详情边界、底部 1+8 和范围限定补扫见 [T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)。该 profile 只覆盖 1920×1080 原生客户区；其他档位拒绝，不套用 `ScaledLayout`。
-- **档位门控：** 只有 D-2 白名单（`openClientTiers`，当前 1920×1080）内的档位能生成 profile；已知未开放档位与未知尺寸都由 W2b 预检拒绝，接线层再拒绝一次，避免绕过预检的调用方进入遍历。开放新档位仍需该档自己的实机字段验收。
-- **开始前激活：** 2026-11-02 Windows 真机首次运行发现：游戏窗口可见、未最小化且与 Youkai 不重叠时，旧版本在 Windows 上没有实现 `platform.Activator`，用户点开始后准备阶段等满 30 秒后以 `prepareTimeout`（原因 `focusLost`）结束，日志只记录 `another window is the actual foreground window`（操作者记录当时前台是 Youkai），也没有激活失败行。现在 Windows 会话实现 `Activator`：只对预检锁定的 HWND 调用一次 `ForegroundAPI.RequestForeground`（内部调用 `SetForegroundWindow`，以实际前台窗口作为结果），并记录“请求激活 / 结果”；成功仅表示前台已切换，页面、范围和几何仍需准备循环核验。`SetForegroundWindow` 受系统前台限制：用户点开始时 Youkai 是前台进程，通常满足调用前提；`YOUKAI_DEV_AUTOSTART` 自动启动的进程刚启动，可能没有该权限。[真机报告](../reports/2026-11-02-windows-local-field-acceptance.md)记录 run2/run3 在激活后立即复查未见前台、约 0.24 s 后准备检查通过，无法区分拒绝与异步切换（#110 的立即复查可能报假失败）。现已改为有界等待切换落定（#113）：`ActivateTarget` 在 `SetForegroundWindow` 后每 25 ms 观察一次实际前台，最多 500 ms；目标一出现即返回并记录 `accepted after N ms`，到上限仍未出现才记录 `not foreground after 500 ms` 并照旧回落到准备等待。500 ms 约为已观测 0.24 s 的两倍，25 ms 间隔只增加廉价的 `GetForegroundWindow` 调用；等待与时钟在测试中注入，覆盖立即成功、延迟成功与到上限失败。2026-11-03 的手动开始真机复验（Windows 11，dev `48dec0f`）确认了该路径：11:16:56.768 记录 `activate: requesting foreground for target hwnd 329278`，11:16:56.794 记录 `activate: target hwnd 329278 accepted after 26 ms; waiting for readiness`，游戏随即切到前台。`YOUKAI_DEV_AUTOSTART` 自动开始路径下 #113 的激活结果尚未复验；自动启动进程可能没有前台权限，到上限仍未见前台是预期路径，但不能据此断言 `SetForegroundWindow` 被拒。最小化窗口在预检即被拒绝，因此不先 `ShowWindow(SW_RESTORE)`；不使用模拟 ALT、`AttachThreadInput` 或修改系统前台锁超时等绕过手段。
-- **2026-11-02 三次真机运行：** 第一次（用户点开始，`64bef82`）在补齐 `Activator` 前以 `prepareTimeout`（`focusLost`）结束，0 件；#110 实现 Windows `Activator`。第二次（自动开始，`3d7e08a`）在位置 1 采集 20 件、19 件产出且校验通过，1 件因中断未处理；首次滚动因 1200 ms 拖拽超过 Windows 输入层当时的 1 s 上限，以 `invalidOperation` 停止；#111 将上限放宽到 1500 ms。第三次（自动开始，`890e573`）完成 1920×1080 全量扫描；逐件与 mac 基线的比较、唯一名称行误读、装备者身份缺口与时序数据见[报告](../reports/2026-11-02-windows-local-field-acceptance.md)。
-- **时序与拖拽：** `WindowsLocalProfile` 集中保存滚动停稳 profile、两个拖拽时长与缩放后的布局/阈值。W3a 只采集 1 fps 静态样本，没有标定时序；滚动停稳与拖拽时长仍是 macOS 云客户端的值，标注为“未标定、来源为 mac、W3 定稿”（`WindowsLocalTimingProvenance`）。拖拽起止点由参考布局缩放得到。2026-11-02 的全量扫描没有因时序触发停止；但时序仍是借用值，当时尚未完成 Windows 原生标定和首版三轮整仓对账。
-- **滑块两端：** W3a 长列表（约 28 件、约 1.4 屏）验证了 `ReferenceCalibration()` 的两个前提：静止滑块到达轨道端，凹槽不亮于 `ScrollbarBrightMin=110`。阈值 151/929 不变；滑块最暗像素只比阈值高 6 级，且只测了一种列表长度，更长列表仍未验证。
-- **排序与覆盖。** 1920×1080 参考布局携带 Windows 原生排序模板（`assets/sort-label-rarity-winlocal.png`，裁剪 `(1285,124)-(1467,201)`），面板匹配可得到 `sort=verified`。正常应用入口对 Windows 本地原生 1920×1080 启用普通范围证明。未校准 profile 的覆盖至多为 `partial`。六号位离线回放、阶段 3 全扫及独立补扫真机结果和适用边界见 [T5 §3](t5-zzz-inventory-traversal.md#3-开始前必须核对的页面条件)。
-- **面板与悬停。** 打开探针 1 的打开色改为 S2 实测 `(196,41,10)`，关闭色保留 `(15,14,15)`。探针 2 的打开色 `(255,255,255)` 已在 S2 验证。两个探针在 S2 三帧判 open、S3 三帧判 closed。筛选点击实测坐标见 [T5 §3](t5-zzz-inventory-traversal.md#3-开始前必须核对的页面条件)。游戏不渲染悬停高亮，S3 的鼠标格与 S1 同格像素完全相同，列表其余差异随帧变化、与鼠标位置无关。
-- **诊断：** 每个 Windows 遍历会话在构造 profile 时记一行诊断，包含 profile 名称、档位、客户区、缩放比例、布局名、排序状态、是否要求面板范围证明与滚动时序来源。原生 1920×1080 档显示 `sort=template panel_range_required=true`。将来若开放缩放档，无该档的原生校准时显示 `sort=unverified panel_range_required=false`。记录的 `observedScope.layout` 继续给出布局/档位名。
-- **未改变的部分：** macOS 云客户端的布局、阈值、时序与接线保持不变；Windows 的 `observe`、预检、云客户端拒绝与记录客户端标识沿用已有行为。
-- **证据边界。** `testdata/winlocal` 的 1920×1080 夹具覆盖仓库页、占用、选中、转盘与漏斗。W3a 小裁剪覆盖排序模板、面板探针与滑块两端。阶段 3 的独立补扫 JSON v2 已在 Windows 本地 1920×1080 真机验证。首版三轮整仓对账及字段验收决定见 [M4](scanner-implementation-plan.md#首版字段验收决定)。其他档位、Windows 云客户端与位置级降级的真机证据仍待完成。当前开放档位仍为 1920×1080。
+此节对应 2026-11-02 的旧转盘入口。首轮全扫及前两次中断见[真机报告](../reports/2026-11-02-windows-local-field-acceptance.md)，面板、排序模板和滑块两端的像素依据见 [W3a 样本报告](../reports/2026-11-02-windows-local-sample-round.md)。旧入口的 `WindowsLocalProfile` 仍保留借自 macOS 云客户端的拖拽与停稳参数。当前安装版使用独立驱动仓库的 profile 和滚轮推进，见上一节。
 
 ## 7. 验收
 

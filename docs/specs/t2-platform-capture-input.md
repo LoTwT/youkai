@@ -61,7 +61,7 @@ T2 负责目标窗口身份、采集、坐标、短输入、平台故障和原�
 
 **2026-11-22 驱动仓库滚轮输入：** 统一端口新增 `platform.InputScroll`（携带 `WheelSteps`），Windows 适配器映射到既有串行 `OpScroll` 的滚轮事件；点击与拖拽语义不变。Windows 驱动仓库正常前进用 `WheelSteps=-3`，回顶用 `+3`，末尾独立复检用 `-1`。原生 1920×1080 样本中一个滚轮格约一行（约 174 px），实际位移仍由 T5 §8.5 的滑块行程与卡片徽标重叠验证。滚轮进入串行 actor 后与拖拽首批一样重新测量客户区、复核前台/身份/几何/落点，适配器入口测量与 actor 发送之间的 1 px 窗口移动会被拒绝为 `staleGeometry`，不会把旧坐标的滚轮发到新窗口位置。该标定只属于此页面/档位，不外推为通用 Windows 滚轮行为，也不改变 Windows 旧仓库入口的拖拽或 macOS 云客户端（其合成滚轮被忽略，必须拖拽）的路径。驱动仓库始终走带滑块与徽标证据的滚动匹配器；`YOUKAI_SCROLL_MATCHER=legacy` 只保留给旧仓库入口，不再能绕过驱动仓库的独立位移/末端证据。
 
-**Windows 端口接入（2026-11-02）：** Windows 本地客户端会话实现可选 `Activator`：开始扫描时对预检锁定的目标 HWND 调用一次 `SetForegroundWindow`，并以观察到的实际前台窗口作为结果，而不是信任函数返回值。2026-11-02 Windows 真机首次运行发现，旧实现未实现该能力：游戏窗口可见、未最小化且与 Youkai 不重叠，用户点开始后准备阶段等满 30 秒以 `prepareTimeout`（`focusLost`）结束，日志只记录 `another window is the actual foreground window`（操作者记录当时前台是 Youkai），且没有激活失败行，因为根本没有发起激活。成功只表示前台已切换，前台/可见/未最小化、遮挡、独占全屏、画面与页面仍由准备循环核验；扫描期间失焦仍是停止条件。`SetForegroundWindow` 受系统前台限制：用户点开始时 Youkai 是前台进程，通常满足调用前提；`YOUKAI_DEV_AUTOSTART` 自动启动的进程刚启动，可能没有该权限。激活后的复查已改为有界等待切换落定：每 25 ms 观察实际前台，最多 500 ms；成功记录 `accepted after N ms`，到上限记录 `not foreground after 500 ms` 并回落到准备等待。2026-11-02 两次自动启动运行约 0.24 s 后就绪检查通过，正属于旧实现无法区分的异步切换；细节与证据边界见[架构 §6](scanner-architecture.md#windows-本地客户端遍历状态1920x1080-首次全量真机扫描完成时序未标定)的“开始前激活”。2026-11-03 的手动开始真机复验（Windows 11，dev `48dec0f`）确认了该路径：请求后 26 ms 记录 `accepted after 26 ms`，游戏切到前台。`YOUKAI_DEV_AUTOSTART` 自动开始路径下 #113 的激活结果尚未复验。最小化窗口在预检即被拒绝，因此不先 `ShowWindow(SW_RESTORE)`；不采用模拟按键、`AttachThreadInput` 或修改系统前台锁超时等绕过手段。
+**Windows 端口接入（2026-11-02）：** Windows 本地客户端会话实现可选 `Activator`：开始扫描时对预检锁定的目标 HWND 调用一次 `SetForegroundWindow`，并以观察到的实际前台窗口作为结果，而不是信任函数返回值。2026-11-02 Windows 真机首次运行发现，旧实现未实现该能力：游戏窗口可见、未最小化且与 Youkai 不重叠，用户点开始后准备阶段等满 30 秒以 `prepareTimeout`（`focusLost`）结束，日志只记录 `another window is the actual foreground window`（操作者记录当时前台是 Youkai），且没有激活失败行，因为根本没有发起激活。成功只表示前台已切换，前台/可见/未最小化、遮挡、独占全屏、画面与页面仍由准备循环核验；扫描期间失焦仍是停止条件。`SetForegroundWindow` 受系统前台限制：用户点开始时 Youkai 是前台进程，通常满足调用前提；`YOUKAI_DEV_AUTOSTART` 自动启动的进程刚启动，可能没有该权限。激活后的复查已改为有界等待切换落定：每 25 ms 观察实际前台，最多 500 ms；成功记录 `accepted after N ms`，到上限记录 `not foreground after 500 ms` 并回落到准备等待。2026-11-02 两次自动启动运行约 0.24 s 后就绪检查通过，正属于旧实现无法区分的异步切换；原始轮次见[当日真机报告](../reports/2026-11-02-windows-local-field-acceptance.md)。2026-11-03 的手动开始真机复验（Windows 11，dev `48dec0f`）确认了该路径：请求后 26 ms 记录 `accepted after 26 ms`，游戏切到前台。`YOUKAI_DEV_AUTOSTART` 自动开始路径下 #113 的激活结果尚未复验。最小化窗口在预检即被拒绝，因此不先 `ShowWindow(SW_RESTORE)`；不采用模拟按键、`AttachThreadInput` 或修改系统前台锁超时等绕过手段。
 
 ### 2.2 macOS：ScreenCaptureKit 窗口流与 Quartz 输入
 
@@ -72,7 +72,7 @@ T2 负责目标窗口身份、采集、坐标、短输入、平台故障和原�
 | 窗口身份 | `SCWindow` 提供 windowID、frame、owningApplication、isOnScreen；所属应用提供 bundleIdentifier 与 processID。[SCWindow](https://developer.apple.com/documentation/screencapturekit/scwindow) | 锁定 bundle 身份、进程实例与 windowID；名称只作显示。App Store 包装、真正渲染进程、登录窗与游戏窗的关系须实机记录，不预填猜测的 bundle ID。 |
 | 前台 | `NSWorkspace.frontmostApplication` 表示接收键事件的应用；SDK 特别说明 Stage Manager 下 `SCWindow.isActive` 可在窗口不在屏幕上时仍为真。[前台应用](https://developer.apple.com/documentation/appkit/nsworkspace/frontmostapplication) · [isActive](https://developer.apple.com/documentation/screencapturekit/scwindow/isactive) | 前台 PID 相符不等于目标游戏窗就绪。检查屏幕内可见性与窗口歧义；必要时读取 AXFocusedWindow 的角色、位置、尺寸，不能仅用应用名称或 isActive 放行。AX 查询失败/超时或无法唯一对应目标时拒绝输入，不用私有窗口 ID API 补洞。 |
 | 采集 | 单窗口过滤、流回调与帧附件均有官方示例；帧可携带状态、显示时间、contentRect、contentScale、scaleFactor。[示例](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) · [帧信息](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo) | 配置明确的小型原生帧队列和有界交接；只把有效状态及图像交给内核。窗口流能取得图像不证明窗口可点击，更不表示云视频内容在前进。 |
-| 输入 | `CGEventCreateMouseEvent` 接受全局坐标；键盘和滚轮有独立创建函数，`CGEventPost` 投递到事件流且无游戏确认返回值。SDK 提供 `CGPreflightPostEventAccess` 查询事件合成权限。[Quartz 投递](https://developer.apple.com/documentation/coregraphics/cgevent/post(tap:)) · [预检](https://developer.apple.com/documentation/coregraphics/cgpreflightposteventaccess()) | 按目标就绪与输入许可串行投递短操作。macOS 云客户端已实测（实测轮 ①）：绝对位移、点击与拖拽均有效；**合成滚轮事件被客户端忽略**，遍历列表滚动必须走拖拽（按下→插值移动→抬起，已实测产生列表滚动）。Windows 的落点、按键映射与通用滚轮行为仍待实测；驱动仓库 1920×1080 页面内“一格约一行”的样本见 §2.1 的 2026-11-22 段落，不外推到其他页面或客户端；不把 Windows 的一个滚轮刻度直接当作同样的列表位移。 |
+| 输入 | `CGEventCreateMouseEvent` 接受全局坐标；键盘和滚轮有独立创建函数，`CGEventPost` 投递到事件流且无游戏确认返回值。SDK 提供 `CGPreflightPostEventAccess` 查询事件合成权限。[Quartz 投递](https://developer.apple.com/documentation/coregraphics/cgevent/post(tap:)) · [预检](https://developer.apple.com/documentation/coregraphics/cgpreflightposteventaccess()) | 按目标就绪与输入许可串行投递短操作。macOS 云客户端已实测（实测轮 ①）：绝对位移、点击与拖拽均有效；**合成滚轮事件被客户端忽略**，遍历列表滚动必须走拖拽（按下→插值移动→抬起，已实测产生列表滚动）。Windows 本地 1920×1080 窗口模式的点击落点、转盘拖拽与驱动仓库滚轮推进已实机验证（见 §2.1、M4 与 [T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)）；其他档位与 Windows 云客户端的落点、按键映射和通用滚轮行为仍待实测，不把驱动仓库“一格约一行”的刻度直接外推到其他页面或客户端。 |
 | 录屏授权 | 官方示例要求 Screen Recording 权限；示例说明首次授权后需重启应用才能采集。[示例](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) | 预检录屏权限，并以枚举/启动流和首个有效画面的实际结果判断可用。授权、重启和不同系统版本的提示行为均纳入安装后验收；没有固定“点了允许立即成功”的承诺。 |
 | 辅助功能与输入授权 | Apple 工程师说明事件投递需要用户明确授予辅助功能权限；`AXIsProcessTrustedWithOptions` 查询信任，异步提示不改变当前返回值。[Apple 工程师说明](https://developer.apple.com/forums/thread/103992) · [AX 查询](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions) · [用户授权说明](https://support.apple.com/guide/mac-help/mh43185/mac) | 分别检查 AX 信任与事件合成能力；录屏已获准不能代替输入授权。请求必须由明确的用户操作发起，之后重新查询。监听输入与合成输入是不同能力，不先要求 Input Monitoring。 |
 | 应用沙箱 | Apple 当前文档将辅助应用使用 Accessibility API 列为 App Sandbox 限制。[App Sandbox 限制](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox) | 当前 AX 路径建议按非 App Sandbox 的普通 DMG 应用核对，签名/公证另交 T1/T7；DMG 格式本身不证明未启用沙箱。游戏来自 App Store 不代表扫描器也必须进入 App Sandbox；签名不代替 TCC 授权。该 macOS 交付路径随后续版本验收。 |
@@ -125,7 +125,7 @@ AppKit 相关操作交由应用已有的主线程调度，帧回调用单独串�
 
 ### 3.2 可验收的窄显示配置候选
 
-以下是正式实现后用来建立首批支持记录的候选，当前没有任何一行通过验收。
+Windows 完整客户端 **1920×1080** 已开放并完成多轮窗口模式（125% 缩放）实机全扫（见 [README](../../README.md)、[M4](scanner-implementation-plan.md#m4双平台交付验收) 与[驱动仓库构建说明](../development.md#windows-驱动仓库安装包和本地验收版)）；下表其余档位、未测形态（100% 缩放、SDR/HDR、无边框）及后续客户端均未通过验收。
 
 **已知信息：** 用户已定案（2026-10-18）：Windows 首版认证配置为 1920×1080（窗口/无边框模式），2560×1440 留后续版本。Mac 首组验证设备为 14 英寸 MacBook Pro（M1 Pro），该平台随后续版本交付，尺寸尚不能确认。机型不能推出截图尺寸、窗口点尺寸、视频分辨率或缩放倍率。单屏、SDR、100% Windows 缩放与无边框形态仍是实测核验项，不假定成立；2026-11-01 的 Windows 本地客户端探针与 2026-11-02 的 1920×1080 全量真机扫描都只在单块 4K、125% 缩放的窗口模式下取得证据，SDR/HDR、100% 缩放与无边框/独占全屏均未覆盖。用户拥有 Windows 与 Mac 设备并参与测试，会在测试前准备设备和客户端；具体参数在实测准备时补录到本节，不作为当前待答项。
 
@@ -193,7 +193,7 @@ Mac 的显示配置随后续版本确定：先在现有设备上检查客户端�
 
 **macOS 云客户端（后续版本，沿用已验收 1164×762）：**目标解析先按 bundle、layer 0、onScreen、最小尺寸和“完整落在一块显示器内”过滤。若同 bundle 存在满足其他条件、只是跨屏或超出所有显示器的正常窗口，报 `targetOffscreen`，而不是笼统的 `targetNotFound`；确实没有可解析窗口仍报 `targetNotFound`。窗口点尺寸不是 1164×762 时在启动采集流之前报 `windowSizeUnsupported`；采集流已启动但帧尺寸或内容区与 `MacCloudLayout()` 不一致时报 `frameConfigMismatch`。三者的中文提示见上表。macOS 的窗口常量、布局和阈值不变。
 
-**验证边界。** W2b 的脚本测试覆盖显示档位、工作区、遮挡、黑边、独占全屏、进程完整性和故障码中文映射。Windows 本地入口、原生探针与尚未标定的滚动参数见[架构 §6](scanner-architecture.md#windows-本地客户端遍历状态1920x1080-首次全量真机扫描完成时序未标定)。其他档位的 OCR 和真实输入仍需分别验证。macOS 云客户端的中文提示属于界面映射。
+**验证边界。** W2b 的脚本测试覆盖显示档位、工作区、遮挡、黑边、独占全屏、进程完整性和故障码中文映射。当前 Windows 默认入口的原生探针与滚动判据见 [T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)。其他档位的 OCR 和真实输入仍需分别验证。macOS 云客户端的中文提示属于界面映射。
 
 
 ## 4. 帧时序、短输入与交给内核的故障
@@ -307,4 +307,4 @@ Mac 的显示配置随后续版本确定：先在现有设备上检查客户端�
 
 ## 8. 待实测事项
 
-实际目标进程与窗口标识、Windows 云客户端版本与窗口形态、Windows 本地与 macOS 画面可捕获性（macOS 随后续版本）、目标是否接受事件、权限撤回时效、坐标与视频区域、原生桥接构建、全局停止键、云延迟与断流，均待正式功能实测。Apple DocC 页面以官方 DocC JSON 读取，部分声明另由本机 `MacOSX26.5.sdk` 头文件核对；SDK 版本不是产品最低系统。
+Windows 本地 1920×1080 窗口模式（4K 125% 缩放）的进程/窗口身份、GDI 捕获、点击/拖拽/驱动仓库滚轮及全局停止键已通过真机扫描验证（见 M4 与 §2.1）。仍待实测的事项包括：Windows 100% 缩放、SDR/HDR、无边框形态、非 1920×1080 档位、权限撤回时效、Windows 云客户端版本与窗口形态，以及后续版本中的 macOS 完整安装版权限与云延迟/断流回归。Apple DocC 页面以官方 DocC JSON 读取，部分声明另由本机 `MacOSX26.5.sdk` 头文件核对；SDK 版本不是产品最低系统。

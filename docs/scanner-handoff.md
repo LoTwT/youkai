@@ -2,7 +2,7 @@
 
 整理日期：2026-10-15（2026-10-16 精简）。状态：背景资料。本文保留项目起因、参考扫描器的研究结论和与 fairy 的边界；交接时的待定事项均已由后续规格收敛，当前设计以[架构](specs/scanner-architecture.md)和各专项规格为准。
 
-来源：[fairy 中的原始讨论](lody://session/f29b5ca0-ed64-4be9-b08b-4829bb1c9393?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)。
+来源：项目初期在 fairy 中的原始讨论记录（内部工作区会话，未公开托管）。
 
 ## 1. 用户目标
 
@@ -12,7 +12,7 @@
 
 > 我主要是想使用 https://mygo.egoist.dev/，所以想问 go。
 
-因此 youkai 是新建的扫描器，以 MyGo 为桌面框架，先做绝区零驱动盘，未来可能支持其他游戏；不迁移参考项目代码。项目位于 `/Users/caoyujie/codes/youkai`，独立于 fairy。
+因此 youkai 是新建的扫描器，以 MyGo 为桌面框架，先做绝区零驱动盘，未来可能支持其他游戏；不迁移参考项目代码。本项目作为独立仓库维护，独立于 fairy。
 
 ## 2. 参考扫描器的研究结论
 
@@ -52,4 +52,4 @@
 
 ## 3. 与 fairy 的边界
 
-fairy 的[包规范](../../fairy/docs/specs/packages.md)规定 `@randomplay/core` 负责计算，`@randomplay/data` 负责来源与标准化资料，私有 shared 维护共同契约。youkai 独立维护扫描能力、导出契约和发布节奏；复用 fairy 资料时只读取其公开、固定版本的数据制品，不依赖私有 shared，不修改 fairy。首版取用哪些资料见[架构字段校验](specs/scanner-architecture.md#字段校验范围与资料来源)。
+`fairy` 仓库的包规范（`docs/specs/packages.md`）规定 `@randomplay/core` 负责计算，`@randomplay/data` 负责来源与标准化资料，私有 shared 维护共同契约。youkai 独立维护扫描能力、导出契约和发布节奏；复用 fairy 资料时只读取其公开、固定版本的数据制品，不依赖私有 shared，不修改 fairy。首版取用哪些资料见[架构字段校验](specs/scanner-architecture.md#字段校验范围与资料来源)。

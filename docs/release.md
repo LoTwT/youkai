@@ -1,6 +1,6 @@
 # 发布与自动更新
 
-更新日期为 2026-11-28。本文维护标签、更新渠道、密钥、发布步骤和发布后检查。日常构建见[开发指南](development.md)，交付条件见 [T7](specs/t7-public-release-acceptance.md)，首版实测结果见 [M4](specs/scanner-implementation-plan.md#m4双平台交付验收)。
+更新日期为 2026-11-29。本文维护标签、更新渠道、密钥、发布步骤和发布后检查。日常构建见[开发指南](development.md)，交付条件见 [T7](specs/t7-public-release-acceptance.md)，首版实测结果见 [M4](specs/scanner-implementation-plan.md#m4双平台交付验收)。
 
 首版 Release 只发布 Windows x64。macOS 继续使用开发和 Package 构建。平台范围见[架构 §6](specs/scanner-architecture.md#6-首版功能范围)。
 
@@ -36,7 +36,7 @@
 准备发布驱动仓库版时，用本次候选制品完成两轮验收：
 
 - **全新安装**。从安装后的快捷方式启动，在受支持的游戏窗口里完成一次整仓扫描。按清册逐格核对物品与号位，检查未处理件数并记录耗时。实测对照见[驱动仓库构建说明](development.md#windows-驱动仓库安装包和本地验收版)。
-- **升级**。用同一候选的签名更新归档，从已安装的 `v0.0.1` 验证更新与重启。确认新版可以扫描「驱动仓库」，并重开一条旧记录核对 JSON 和 CSV 导出。
+- **升级**。用同一候选的签名更新归档，从已安装的上一正式版验证更新与重启。确认新版可以扫描「驱动仓库」，并重开一条旧记录核对 JSON 和 CSV 导出。
 
 ## 发布步骤
 
@@ -50,7 +50,7 @@
    3. **发布**。按草稿的 Release ID 校验必需资产，按资产 ID 下载并验证更新清单，生成可公开访问的下载区块，保留原更新说明。发布前重新确认同一 ID 仍为草稿。测试渠道使用 `make_latest=false`。正式渠道在完整校验当前 latest 与已发布版本后选择 `make_latest`。状态解析见 [release-state.sh](../scripts/release-state.sh)，下载区块见 [generate-release-downloads.mjs](../scripts/generate-release-downloads.mjs)。
 4. 仅对草稿使用 **Re-run failed jobs**。它沿用原运行的 SHA/ref 和 workflow 定义，允许覆盖同名草稿资产。已发布版本需要修正时发新版本。标签或变更日志有误时，先修正提交与尚未发布的标签，再触发新运行。相同标签的运行串行，正式发布的 latest 判断与写入共享一个队列。自动运行期间避免手动改同一草稿。
    - 早期 `test-v0.0.1` 曾因安装器存储名与本地名不同需补发布。修正和当时的发布证据见 [M1](specs/scanner-implementation-plan.md#m1正式工程资源与会话底座)。
-5. 首次正式发布前确认签名密钥已配置并核对渠道和标签。构建缺安装器或更新档案时产物校验会失败。没有可用的历史归档时可以无差量。发布后按下节核对渠道指向。
+5. 正式发布前确认签名密钥已配置并核对渠道和标签。构建缺安装器或更新档案时产物校验会失败。没有可用的历史归档时可以无差量。发布后按下节核对渠道指向。
 
 Release 资产一览（`<版本>` 为标签版本，表列为 GitHub 上的存储名）：
 
@@ -68,12 +68,14 @@ Windows 安装保护与模板校验见 [T1](specs/t1-mygo-ui-distribution.md)。
 
 ## 发布后验证
 
+正式版发布后，常规回归通过即可结束本次验收。版本、制品和测试结论留在对应的 QA 记录或发布 PR 中，无需再修改仓库文档、补建验收报告或提交文档变更。回归发现问题时，保留复现信息并按问题处理。支持范围、用户操作或验收流程发生变化，或发现现有文档有误时，随相关变更更新对应文档。
+
 - **资产核对**。公开页面含上表必需资产。Windows 清单的 `version` 与标签一致，归档 URL 指向本标签。确认摘要、随包 VC++ DLL 和构建自检记录。
 - **识别自检**。`YOUKAI_SELFTEST=1` 在安装布局下能读取随包固定图。首版安装版断网检查的免验决定见 [M4](specs/scanner-implementation-plan.md#windows-安装验收记录)。
-- **升级实测清单**。按 [T7](specs/t7-public-release-acceptance.md#2-首版交付门槛)留证。历史双平台结果见 [M1 报告](reports/2026-10-18-m1-auto-update-test.md)，当前 Windows 测试渠道见 [M4](specs/scanner-implementation-plan.md#windows-签名测试发布)。
+- **升级实测清单**。核对项参照 [T7](specs/t7-public-release-acceptance.md#2-首版交付门槛)，常规通过结果按上段留在 QA 记录或发布 PR，无需另做文档提交。历史双平台结果见 [M1 报告](reports/2026-10-18-m1-auto-update-test.md)，当前 Windows 测试渠道见 [M4](specs/scanner-implementation-plan.md#windows-签名测试发布)。
   1. 从旧版启动或手动检查，确认显示新版本及 CHANGELOG 中的更新说明。
   2. 安装后确认自动重启到新版本，界面、诊断日志的 `version=` 与 Windows 卸载项版本一致。确认升级前可读的历史仍可重开。
   3. 用一次性密钥[本地演练](development.md#自动更新的本地演练)验证坏签名被拒并能继续使用原版本。
   4. 验证扫描、收尾或待重试保存期间禁止安装，保存完成后恢复可用。
   5. 核对 `update check`、下载验签、安装和重启日志。差量回退整包时分别记录下载量。macOS 恢复发布时再核对升级后的 Gatekeeper 和录屏、辅助功能权限。
-- **渠道核对**。首个正式版发布后，确认仓库 `latest` 的标签和 Windows 更新清单都指向该正式版，并确认测试客户端仍只读 `test-v` 渠道。待有下一正式版本时，用已安装的正式版验证同渠道升级。
+- **渠道核对**。正式版发布后，确认仓库 `latest` 的标签和 Windows 更新清单都指向该正式版，并确认测试客户端仍只读 `test-v` 渠道。同渠道升级按本节的实测清单验证。

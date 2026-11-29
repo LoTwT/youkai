@@ -2,18 +2,19 @@
 
 ## 文档导航
 
-按任务选择入口。新增、移动或移除文档时，同步更新相对链接。
+按任务选择入口。导航收录已有文档，使用相对链接说明何时查阅。项目规则明确要求操作前查阅时，标为「操作前必读」。新增、移动或移除文档时同步更新导航。
 
 - 下载安装、开始扫描或反馈问题，见[项目 README](../README.md)。
+- 查看公开版本的发布说明，见[更新日志](../CHANGELOG.md)；查看随包依赖、模型与资源的许可，见[第三方声明](../resources/THIRD-PARTY-NOTICES.md)。
 
 ### 开发、发布与验收
 
 - 配置环境、运行应用、复现诊断或执行测试时，查阅[开发指南](development.md)。
 - 修改模块边界、会话、存储或支持范围时，查阅[扫描器架构](specs/scanner-architecture.md)。
 - 查阅里程碑、实施顺序和验证记录时，使用[首版实施清单](specs/scanner-implementation-plan.md)。
-- 核对 Windows 三轮实扫、安装、签名升级、免验决定或首发后检查时，查阅 [M4 验收记录](specs/scanner-implementation-plan.md#m4双平台交付验收)。
-- 准备标签、签名制品或验证更新渠道时，查阅[发布与自动更新](release.md)。
-- 构建 Windows 驱动仓库安装包，或核对便携版实测与主线验收进度时，查阅[驱动仓库构建说明](development.md#windows-驱动仓库安装包和本地验收版)。
+- 追溯首版 Windows 三轮实扫、安装、签名升级和免验决定时，查阅 [M4 验收记录](specs/scanner-implementation-plan.md#m4双平台交付验收)。
+- 准备标签、签名制品或验证更新渠道时，查阅[发布与自动更新](release.md)。发布后回归结果的留存见[发布后验证](release.md#发布后验证)。
+- 构建 Windows 驱动仓库安装包，或查阅便携版的扫描基准时，查阅[驱动仓库构建说明](development.md#windows-驱动仓库安装包和本地验收版)。
 - 确定 Windows 安装包、支持系统和交付门槛时，查阅 [T7 构建打包与交付验收](specs/t7-public-release-acceptance.md)。
 - 查阅项目起因、参考扫描器和与 fairy 的边界时，使用[项目背景](scanner-handoff.md)。
 
@@ -28,6 +29,8 @@
 | [T5 绝区零仓库遍历与详情归属](specs/t5-zzz-inventory-traversal.md) | 旧仓库与驱动仓库入口、筛选范围、滚动衔接、号位证据、相同盘、末尾、覆盖和 Windows 实测。 |
 | [T6 用户操作、结果校对与导出](specs/t6-review-export-workflow.md) | 逐件校对、按号位补扫与合并、导出预检、历史和清理。 |
 | [扫描结果 JSON/CSV v2](specs/scan-json-format.md) | 公共字段、空值、计数及列序。另见同源 [JSON](examples/scan-usable-v2.json) 与 [CSV](examples/scan-usable-v2.csv) 示例。 |
+
+维护测试与资源时，查阅[文字识别夹具](../internal/recognition/testdata/README.md)、[Windows 转盘回放](../internal/game/zzz/collect/testdata/winlocal/README.md)、[Windows 筛选面板回放](../internal/game/zzz/collect/testdata/winlocal-filter/README.md)、[Windows W3a 样本裁剪](../internal/game/zzz/collect/testdata/winlocal-w3a/README.md)、[macOS 云客户端回放](../internal/game/zzz/collect/testdata/maccloud/README.md)和[装备者头像资源](../internal/game/zzz/agentavatars/README.md)。
 
 ### 界面设计与资产
 
@@ -44,6 +47,8 @@
 - [按位置重试与续扫草案](specs/position-retry-design.md)保留旧方案及其被取代的部分。当前恢复契约见 T5。
 
 ### 实测与升级报告
+
+以下报告保留各轮的制品、环境和测试范围。现行支持范围见[架构 §6](specs/scanner-architecture.md#6-首版功能范围)，现行回归流程见[发布指南](release.md#发布后验证)。
 
 | 报告 | 查阅场景 |
 | --- | --- |
@@ -76,7 +81,7 @@
 | `examples/` | 由规格引用的合成示例和文件格式样本。 |
 | `references/` | 供查阅的领域资料、第三方约束与资料来源，由相关规格或实现引用。 |
 | `decisions/` | 需要独立保存的重要决策历史、当时的背景与取舍。 |
-| `reports/` | 实机与制品测试的实测报告，以日期与主题命名；记录至少包含的内容见[实施清单第 5 节](specs/scanner-implementation-plan.md#5-验证命令与执行记录)。 |
+| `reports/` | 需要长期引用的实机与制品测试报告，以日期与主题命名。报告内容见[实施清单第 5 节](specs/scanner-implementation-plan.md#5-验证命令与执行记录)，常规回归结果的留存方式见[发布后验证](release.md#发布后验证)。 |
 
 ## 内容维护
 

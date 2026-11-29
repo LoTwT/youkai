@@ -1,14 +1,10 @@
 # T3：OCR 运行库、模型与样本评估
 
-更新日期：2026-11-22。状态：当前组合已升级至 yalue v1.38.0 / ORT 1.32.0，模型保持原字节。2026-11-14 的本地检查见[升级记录](../reports/2026-11-14-dependency-upgrade.md)。旧组合的双平台安装、自检及升级链实机证据仍见[实施清单 M1](scanner-implementation-plan.md#m1正式工程资源与会话底座)，不覆盖新组合。2026-11-03 起首版只交付 Windows 本地客户端（范围见[架构 §6](scanner-architecture.md#6-首版功能范围)），本文的两平台制品、加载与验收要求保留为后续版本基础；macOS 云客户端首轮调参样本已建立；首版识别门槛只以 Windows 本地客户端一组样本判定，Windows 本地客户端样本与识别质量门槛仍待补齐，Windows 云与 macOS 云两组随后续版本。用户已认可模型评估方向与准确性边界：v6 small 优先验证，保留未知与人工校对，不承诺自动识别 100% 正确。字段范围由[架构第 6 节](scanner-architecture.md#首版字段清单提案)维护，管理状态与装备字段按 2026-10-20 冻结的数据模型执行；模块边界、取消与分发要求以[架构第 4 节](scanner-architecture.md#4-ocr原生资源与构建)为准。
+本文维护 ONNX Runtime、OCR 模型、驱动仓库号位权重及样本评估方法。应用支持范围见[架构 §6](scanner-architecture.md#6-首版功能范围)，版本和制品摘要见[固定组合](#固定组合与制品静态核查)。首版独立 OCR 样本的验收例外见 [M4](scanner-implementation-plan.md#首版字段验收决定)。
 
-## 1. 当前建议
+## 1. 当前识别方案
 
-优先评估本地 CPU ONNX 推理：由游戏适配器定位详情中的字段区域，识别器完成预处理、推理和解码，再由适配器解释字段。固定区域能否可靠定位由 T5 验证；区域未知或页面不符时停止，不把整张截图直接交给文字识别模型猜布局。
-
-根据公开评测，优先验证 PP-OCRv6 small，以 tiny 比较更小体积的代价，保留 PP-OCRv5 作为参考路线基准。最终根据保留样本选择一个随包模型（首版为 Windows 本地客户端一组；另两组随后续版本），不默认同时部署多模型。参考仓库采用的 v5 具体变体、文件摘要与字典尚未核实，不能将其直接称作 mobile 或 server 模型。轻量应比较安装体积、冷启动、进程总内存、识别耗时和人工校对量，不能只看模型大小。
-
-首版保持一个识别工作者和小型有界队列，运行库随安装包提供。当前固定 yalue v1.38.0、ORT 1.32.0 CPU 路径和 RapidOCR v3.10.0 的 PP-OCRv6 small ONNX 制品；模型、内嵌字符表、预处理和验收阈值不变。2026-11-14 升级只取得本地验证证据，旧 M1 / W3 真机结果不覆盖新组合，详见[升级记录](../reports/2026-11-14-dependency-upgrade.md)。
+文字识别使用 PP-OCRv6 small 和 ONNX Runtime CPU 路径，由游戏适配器定位已证明归属的字段裁剪。运行时只加载这一套 OCR 模型和配套字符表。页面和裁剪无法确认时停止采集。识别结果无法确认时保留证据供校对。驱动仓库卡片号位使用[独立的徽标权重](#驱动仓库-56-徽标权重)。
 
 ### 技术组合分别负责什么
 
@@ -30,9 +26,9 @@ T2 提供截图
 | 字符表与解码 | 将模型输出索引还原成文字。 | 与模型输出类别和顺序严格配套；不能用套装名称清单替换。 |
 | 游戏资料与解析规则 | 将文字解释为套装、槽位、等级、属性和数值。 | 资料版本、别名与单位；首版不按等级核对数值（见[架构字段校验](scanner-architecture.md#字段校验范围与资料来源)），数值正确性由本节门槛与人工校对保证。 |
 
-**模型选择建议：**优先验证 v6 small 的依据见下方公开评测。tiny 只有在驱动盘样本上通过相同质量门槛才替换它；small 未通过质量门槛时再比较 medium，不能仅因 medium 通用分数高就增加首版体积。模型与绑定是两项选择；采用 v6 不意味着向用户分发 Paddle/Python 环境，也不证明目前候选 ORT 组合已支持该制品。
+**模型选择建议：**优先验证 v6 small 的依据见下方公开评测。tiny 只有在驱动盘样本上通过相同质量门槛才替换它；small 未通过质量门槛时再比较 medium，不能仅因 medium 通用分数高就增加首版体积。模型与绑定是两项选择；Paddle 和 Python 仅是上游参考，不随应用分发。
 
-**绑定选择：**当前继续采用 yalue v1.38.0，固定源码 `75993804ebf75bfc35bd514e3d19cff35146545a` 的 `ORT_API_VERSION=31`，通过 `OrtGetApiBase()->GetApi(31)` 取得版本化函数表。ORT 1.32.0 原生库保留该 API；Mac 的实际加载、固定样本识别与取消由本轮集成测试核对，Windows 加载仍待新组合运行验证。Microsoft Go 包继续保留为替代候选，本轮不更换绑定路线。[固定头文件](https://github.com/yalue/onnxruntime_go/blob/75993804ebf75bfc35bd514e3d19cff35146545a/onnxruntime_c_api.h) · [加载桥接](https://github.com/yalue/onnxruntime_go/blob/75993804ebf75bfc35bd514e3d19cff35146545a/onnxruntime_wrapper.c)
+**绑定选择：**当前采用 yalue v1.38.0，固定源码 `75993804ebf75bfc35bd514e3d19cff35146545a` 的 `ORT_API_VERSION=31`，通过 `OrtGetApiBase()->GetApi(31)` 取得版本化函数表。ORT 1.32.0 原生库保留该 API；Windows 和 macOS 的 Package 工作流分别用成品自检核对实际加载与固定样本。编译、打包和自检入口见[开发指南](../development.md#打包与安装包)。Microsoft Go 包继续保留为替代候选，本轮不更换绑定路线。[固定头文件](https://github.com/yalue/onnxruntime_go/blob/75993804ebf75bfc35bd514e3d19cff35146545a/onnxruntime_c_api.h) · [加载桥接](https://github.com/yalue/onnxruntime_go/blob/75993804ebf75bfc35bd514e3d19cff35146545a/onnxruntime_wrapper.c)
 
 **开发与用户安装：**开发机需要 Go 和对应 C 工具链，正式制品分别构建；用户安装时不需要 Go、C 编译器或 Python。Windows 随包提供匹配的 DLL 和应用本地的 VC++ 运行库；Mac 随包提供 arm64 dylib，核对依赖、最低系统与签名。模型转换若需要 Python，属于开发阶段工具，不因此把 Python 加入用户安装包。资源通过明确路径加载，不能依赖当前目录或恰好安装在系统中的另一版本。[ORT 安装要求](https://onnxruntime.ai/docs/install/)
 
@@ -42,7 +38,7 @@ T2 提供截图
 
 目前结构适合作为首版起点，但没有性能测量，不能称为已证实最优。固定字段区域省去通用文字检测，模型会话复用避免逐件加载，串行输入与有界识别队列允许采集和识别重叠。优先做这些减少重复工作的措施，再测量瓶颈。
 
-优先从同一张已确认归属的物品截图提取文字、管理状态和装备的可见证据；列表格角标与详情头像的读取路径见 [T5](t5-zzz-inventory-traversal.md#4-一件物品何时可以进入识别队列)，仍需按客户端验证。驱动仓库的详情名称行以 `套装名[N]` 解析槽位，识别后还要与遍历从卡片徽标、详情独立徽标确认的号位交叉核对；不一致时记录 `slotPositionMismatch` 并把槽位置为未知，不能让 OCR 的 `[N]` 反向覆盖导航证据（[T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)）。名称行只读到已知套装名和单个槽位数字，且唯一缺少右方括号时，数字与双徽标一致才可补齐结构化解析。保留原始 OCR 行。多位、矛盾或未知套装仍走原有校对路径。对于已核对原始图像的固定误读「拂晓行纪[41」，仅在双徽标均确认 4 号位时按「拂晓行纪[4]」解析。当标题恰好识别为「云如我[N]」且槽位与双徽标一致时，结构化结果使用目录中的「云岿如我」，原始 OCR 文本照常保留。旧“驱动盘仓库”入口的转盘位置不参与这项双徽标交叉校验，避免把旧入口轮位当作新页面的卡片号位。等级分子允许两位游戏显示格式（例如 `03` 解析为 3），分母及额外补零仍按原规则校验。独立驱动仓库的详情头像区明确可见为空、且列表没有检测到相冲突的头像时，记为未装备。两处证据冲突或详情头像区不可判定时保留未知。有限图标优先评估模板或特征匹配；有代理人名称时读取文字，只有头像时比较头像素材、变体及云视频退化下的可区分程度。头像不清晰、素材未收录或候选接近时保留未知。若必须额外悬停或切页，需由 T5 评估导航成本，不能把它当作免费的 OCR 字段，也不能交给识别工作者自行操作游戏。
+优先从同一张已确认归属的物品截图提取文字、管理状态和装备的可见证据；列表格角标与详情头像的读取路径见 [T5](t5-zzz-inventory-traversal.md#4-一件物品何时可以进入识别队列)，仍需按客户端验证。驱动仓库的详情名称行以 `套装名[N]` 解析槽位，识别后还要与遍历从卡片徽标、详情独立徽标确认的号位交叉核对；不一致时记录 `slotPositionMismatch` 并把槽位置为未知，不能让 OCR 的 `[N]` 反向覆盖导航证据（[T5 §8](t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)）。名称行只读到已知套装名和单个槽位数字，且唯一缺少右方括号时，数字与双徽标一致才可补齐结构化解析。保留原始 OCR 行。多位、矛盾或未知套装仍走原有校对路径。对于已核对原始图像的固定误读「拂晓行纪[41」，仅在双徽标均确认 4 号位时按「拂晓行纪[4]」解析。当标题恰好识别为「云如我[N]」且槽位与双徽标一致时，结构化结果使用目录中的「云岿如我」，原始 OCR 文本照常保留。旧“驱动盘仓库”入口的转盘位置不参与这项双徽标交叉校验，避免把旧入口轮位当作新页面的卡片号位。等级行的两位分子及分母校验规则统一见[架构字段校验](scanner-architecture.md#字段校验范围与资料来源)。独立驱动仓库的详情头像区明确可见为空、且列表没有检测到相冲突的头像时，记为未装备。两处证据冲突或详情头像区不可判定时保留未知。有限图标优先评估模板或特征匹配；有代理人名称时读取文字，只有头像时比较头像素材、变体及云视频退化下的可区分程度。头像不清晰、素材未收录或候选接近时保留未知。若必须额外悬停或切页，需由 T5 评估导航成本，不能把它当作免费的 OCR 字段，也不能交给识别工作者自行操作游戏。
 
 参考扫描器的固定源码已有像素读取复用及按文字宽度分桶的小批推理，可作为减少重复复制与补边计算的依据；并非本项目测得的加速结果。[参考识别实现](https://github.com/ZztIsolation/ZZZ-Scanner.Next/blob/ff90891140016d3f1b738d73cb6cd9b291e17cec/Ocr/PaddleOcrRecognizer.cs) 本项目可先比较一件物品内多行的小批推理，前提是实际模型支持对应动态维度；不为凑批长时间等待，也不增加无界队列。
 
@@ -63,7 +59,7 @@ T2 提供截图
 
 | 组成 | 当前版本与来源 | 当前证据边界 |
 | --- | --- | --- |
-| Go 绑定 | yalue v1.38.0，提交 `75993804ebf75bfc35bd514e3d19cff35146545a`。 | C API 31，动态加载；Mac 本地真实识别验证，Windows 仅交叉编译与资源静态核对。 |
+| Go 绑定 | yalue v1.38.0，提交 `75993804ebf75bfc35bd514e3d19cff35146545a`。 | C API 31，动态加载；Mac 本地真实识别验证，Windows 经 Package/Release 成品自检及实机安装验证（见 [M4](scanner-implementation-plan.md#m4双平台交付验收)）。 |
 | 原生引擎 | ORT 1.32.0 官方 Windows x64 / macOS arm64 包，提交 `fab30a46491a40f5e4c968b80e8a59acbbb91b53`。 | 压缩包摘要与[官方发布资产](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0)一致；使用 CPU 提供器，原生包仍有其他系统依赖。 |
 | 文字模型 | `PP-OCRv6_rec_small.onnx`，RapidOCR ModelScope `v3.10.0`。 | 2026-11-14 最新稳定 RapidOCR 仍为 v3.10.0；[固定清单](https://github.com/RapidAI/RapidOCR/blob/7cfd3d9ef786a2e538ca30df700325e72e85b5f5/python/rapidocr/default_models.yaml)仍指向同一 URL 和摘要，模型字节未变。 |
 | 字符表 | 同一 ONNX 的 `character` 元数据。 | 18,708 个条目，加 CTC blank 与末尾空格对应 18,710 类；不另换字典。 |
@@ -94,7 +90,7 @@ Microsoft Go 固定提交 `402979ac1bef89dcd55add41eaa7277c407599eb` 仍是替�
 
 Windows 开发端的 MinGW cgo 工具链和运行端的 MSVC Runtime 是两项要求。显式加载主 DLL 不会自动解决它所依赖 DLL 的搜索；最终还需检查 youkai EXE 由 C 工具链带入的依赖。[Microsoft 运行库要求](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) · [分发条件](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)
 
-**VC++ 运行库采用应用本地部署（用户 2026-10-16 确认）：** 所需的 4 个 x64 文件 `MSVCP140.dll`、`MSVCP140_1.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` 取自 GitHub Actions Windows runner 上 Visual Studio 的 `VC\Redist\MSVC` 最新版本目录下 `x64` 的 `Microsoft.VC14*.CRT` 目录（不写死 CRT 编号，多个时取编号最高者），不从 vc_redist 安装器解包，随应用放在 EXE 所在目录，不运行需要提权的 VC++ 安装器，与 MyGo 的每用户安装（[NSIS 脚本](https://github.com/egoist/mygo/blob/cf26587264f26ea68bd1b8abbf5c9723f35e0a70/cmd/mygo/nsis.go)）一致。代价是这些文件的安全更新由 youkai 发新版负责。当前需不早于构建 ORT 1.32.0 所用的工具集；本轮只核对导入表，实际 runner CRT 版本与加载须由新的 Package/Release 构建确认。取用路径已随打包 workflow 实测确认（run 38993717827 取 `14.51.36247.0`，实机安装目录的 4 个 DLL 与制品清单一致，见[M1 Windows 实机测试报告](../reports/2026-10-17-m1-windows-test.md)）；干净 Windows（无系统 VC++）上实际加载随包副本的验证经用户决定不补测（2026-10-18，以实机已装系统 VC++ 时安装版自检与运行通过为口径，见[实施清单 M1 结论](scanner-implementation-plan.md#m1正式工程资源与会话底座)），再分发条件的最终核对随正式发布完成。
+**VC++ 运行库采用应用本地部署（用户 2026-10-16 确认）：** 所需的 4 个 x64 文件 `MSVCP140.dll`、`MSVCP140_1.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` 取自 GitHub Actions Windows runner 上 Visual Studio 的 `VC\Redist\MSVC` 最新版本目录下 `x64` 的 `Microsoft.VC14*.CRT` 目录（不写死 CRT 编号，多个时取编号最高者），不从 vc_redist 安装器解包，随应用放在 EXE 所在目录，不运行需要提权的 VC++ 安装器，与 MyGo 的每用户安装（[NSIS 脚本](https://github.com/egoist/mygo/blob/cf26587264f26ea68bd1b8abbf5c9723f35e0a70/cmd/mygo/nsis.go)）一致。代价是这些文件的安全更新由 youkai 发新版负责。当前需不早于构建 ORT 1.32.0 所用的工具集；2026-11-14 升级核查当时仅核对导入表，后续已由 Windows Package/Release 构建及成品自检确认实际 runner CRT 版本与加载（见[2026-11-19 安装验收](../reports/2026-11-19-windows-install-and-rescan-acceptance.md)与 [M4](scanner-implementation-plan.md#m4双平台交付验收)）。取用路径早在 M1 打包 workflow 即实测确认（run 38993717827 取 `14.51.36247.0`，实机安装目录的 4 个 DLL 与制品清单一致，见[M1 Windows 实机测试报告](../reports/2026-10-17-m1-windows-test.md)）；干净 Windows（无系统 VC++）上实际加载随包副本的验证经用户决定不补测（2026-10-18，以实机已装系统 VC++ 时安装版自检与运行通过为口径，见[实施清单 M1 结论](scanner-implementation-plan.md#m1正式工程资源与会话底座)），再分发条件的最终核对随正式发布完成。
 
 MyGo、yalue 和 ORT 的所读源码许可为 MIT，ORT 制品另带 `ThirdPartyNotices.txt`。RapidOCR 的模型许可与归属声明列出了上表中识别模型的同一 SHA-256，涵盖 RapidOCR 转换后分发的 ONNX 文件。上游来源、归属及随包许可见[第三方声明](../../resources/THIRD-PARTY-NOTICES.md#识别模型)。字符表随模型内嵌，首版无需携带 RapidOCR 的 Python 环境、外部字典或可视化字体。
 
@@ -202,7 +198,7 @@ Windows 独立驱动仓库的卡片 5/6 号位用两类线性判别模型复核�
 
 | 阶段 | 应取得的证据 |
 | --- | --- |
-| 不运行游戏的资料与制品核对 | 已完成摘要、原生依赖、Mac 系统标记、模型形状与字符表核查；VC++ 随包文件版本、最终资源声明及构建后依赖待补齐。 |
+| 不运行游戏的资料与制品核对 | 核对原生库及模型摘要、系统标记、模型形状和字符表。Windows 制品另核对实际打包的 VC++ 运行库版本、文件位置和资源声明。 |
 | 固定图片验证 | 两平台分别加载随包资源，检查错误架构、缺库、损坏模型、中文与空格路径、不同工作目录、取消和重复运行；对保留样本逐字段比对。 |
 | 真实客户端验证（首版 Windows 本地；其余后续版本） | 首版由 Windows 本地客户端分组报告整件字段全对率、自动接受错误数、拒识率及人工校对量，其余两种客户端随后续版本；区分截图选错物品、布局裁剪错误与 OCR 识别错误，不用 OCR 分数替代导航证据。 |
 | 安装与负载验证 | 在干净用户环境用固定图片识别、校对和导出。首版安装版断网 OCR 按 [M4 决定](scanner-implementation-plan.md#windows-安装验收记录)免验。实际扫描时记录 CPU、进程总内存、每件耗时和队列压力，另测冷启动与模型加载。 |
