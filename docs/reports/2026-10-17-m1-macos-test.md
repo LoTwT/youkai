@@ -90,10 +90,10 @@ $ YOUKAI_SELFTEST=1 /Applications/Youkai.app/Contents/MacOS/Youkai; echo "exit=$
 exit=0
 ```
 
-第二实例（第 6 项，退出码 1）的输出原文：
+第二实例（第 6 项，退出码 1）的输出原文（用户目录名已脱敏）：
 
 ```text
-2026/10/17 18:02:06 youkai: app: acquire data-root lock on "/Users/caoyujie/Library/Application Support/Youkai": lock held by another process
+2026/10/17 18:02:06 youkai: app: acquire data-root lock on "/Users/<user>/Library/Application Support/Youkai": lock held by another process
 exit=1
 ```
 

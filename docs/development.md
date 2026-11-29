@@ -1,10 +1,10 @@
 # 开发指南
 
-更新日期：2026-11-22。本文维护环境要求与本仓库当前实际可用的开发命令；范围与里程碑安排见[实施清单](specs/scanner-implementation-plan.md)，构建与分发决策见 [T7](specs/t7-public-release-acceptance.md)。
+更新日期：2026-11-29。本文维护环境要求与本仓库当前实际可用的开发命令；范围与里程碑安排见[实施清单](specs/scanner-implementation-plan.md)，构建与分发决策见 [T7](specs/t7-public-release-acceptance.md)。
 
 ## 第五版原生界面
 
-UXM-01 的主题、组件选择与布局由 [第五版视觉规则](design/uiux-2026-11/13-v5-visual-system.md) 维护。Lobe 固定到 `v0.0.0-20261110162706-5e5fea5ef9e2`，不升级 MyGo 或其他依赖；新增许可随 `resources/licenses/` 分发。
+UXM-01 的主题、组件选择与布局由 [第五版视觉规则](design/uiux-2026-11/13-v5-visual-system.md) 维护。Lobe 固定到 `v0.0.0-20261110162706-5e5fea5ef9e2`，新增许可随 `resources/licenses/` 分发；当前 Go 与 MyGo 版本见下节环境要求。
 
 UI 本地验证使用 `go test ./internal/ui ./internal/app ./cmd/youkai`、`go vet ./...`、`go tool mygo vet .` 和 Windows x64 交叉编译。临时界面预览使用独立应用名，避免占用正常数据根。Windows 安装与升级实测见[实施清单 M4](specs/scanner-implementation-plan.md#m4双平台交付验收)。
 
@@ -28,7 +28,7 @@ MyGo v0.10.0 的升级依据和构建验证见[升级记录](reports/2026-11-19-
 
 ## 用开发数据源跑一次完整扫描
 
-M1 没有真实游戏控制器，扫描由开发数据源驱动：从 `internal/recognition/testdata`（`lines.tsv` 与 6 件盘共 42 张文字行裁剪）按固定顺序逐件接纳观测。它只能通过环境变量显式启用，正式构建默认不启用，也不是“任意图片导入识别”的用户功能；游戏适配器（M2）就位后由此替换。
+开发数据源按固定顺序读取 `internal/recognition/testdata` 中的 `lines.tsv` 和 6 件盘的 42 张文字行裁剪。用它可以在没有游戏的情况下验证识别、保存与结果页。普通启动不启用此数据源。
 
 在本机（macOS）跑一次含真实识别的完整流程：
 
@@ -40,50 +40,31 @@ CGO_ENABLED=1 YOUKAI_DEV_SOURCE=$PWD/internal/recognition/testdata \
 
 - `YOUKAI_DEV_SOURCE` 指定观测目录（含 `lines.tsv`），启用开发数据源；目录缺失或清单不符会在启动时失败。
 - `YOUKAI_DEV_AUTOSTART` 置任意非空值时，应用就绪后自动开始一次扫描（同样仅开发开关生效；就绪回调本身不做耗时工作，开始请求在独立 goroutine 中发出）。安装版默认扫描源没有用户确认的目标，自动开始会以“未确认目标”被拒绝并只在日志留一行；需要自动开始时改用固定目标：`YOUKAI_GAME_SOURCE=traverse YOUKAI_GAME_CLIENT=local YOUKAI_GAME_EXE=<游戏 exe 完整路径>`。
-- `YOUKAI_DEV_PACE` 可选，把开发数据源的接纳节奏改为给定时长（如 `3s`）；默认 250ms。需要观察进度或练习中途停止时用它把扫描拉长：主界面的“停止”按钮可随时中途停止。当前实现中关闭主窗口走明确退出收尾；M3 将按[架构第 5 节](specs/scanner-architecture.md#隐藏恢复与退出)改为默认隐藏到托盘或菜单栏，明确退出才收尾。
+- `YOUKAI_DEV_PACE` 可选，默认 250ms。设为 `3s` 等较长节奏可以观察进度或练习中途停止。关窗和退出行为见[窗口生命周期](specs/scanner-architecture.md#隐藏恢复与退出)。
 
-## 仅观测演练（游戏窗口，PR 4a）
+## 仅观测演练（游戏窗口）
 
-M2 平台会话集成后可用另一组开关接入真实游戏窗口做仅观测演练（不发送任何输入）：
+仅观测模式可用于核对窗口身份、几何和停止链路。
 
 - `YOUKAI_GAME_SOURCE=observe` 启用游戏窗口仅观测演练：会话经统一平台端口（`internal/platform`）打开真实窗口、解析目标、锁定几何基线并持续观测，全程不派发输入、不接纳观测，用于联调平台集成与停止链路；主界面标签显示“游戏窗口（仅观测演练，不发送输入）”。与 `YOUKAI_DEV_SOURCE` 同时设置会拒绝启动。
 - Windows 的 `observe` 演练仍须显式提供目标：`YOUKAI_GAME_EXE=<游戏 exe 完整路径>` 与 `YOUKAI_GAME_CLIENT=local|cloud`（分别对应完整客户端与云客户端记录标识）；缺失时拒绝接线并说明原因——猜一个身份可能作用于错误窗口。安装版默认扫描源不需要这些变量（见下一节）。macOS 目标固定为实测轮 ① 记录的云客户端（bundle `com.miHoYo.cloudgames.Nap`）。
-- 停止热键：macOS 默认 ⌃⌥⌘S（实测验证）；Windows 默认 Ctrl+Alt+Shift+S 加 NoRepeat（避开 Win 键组合；2026-11-03 真机在一次扫描中触发停止，仅该配置已验证）。热键在准备阶段注册、持续到会话释放，全局可用；自定义留待 M3 设置。
-- 真实遍历（4b/4c）就位后，`observe` 演练模式仍可用于无输入联调；两者都不设置时：Windows 走安装版默认扫描源（下一节），macOS 保持生产默认（无扫描源，开始被拒），其余平台没有扫描源。
+- 停止热键：macOS 默认 ⌃⌥⌘S（实测验证）；Windows 默认 Ctrl+Alt+Shift+S 加 NoRepeat（避开 Win 键组合；2026-11-03 真机在一次扫描中触发停止，仅该配置已验证）。热键在准备阶段注册，持续到会话释放，目前不能自定义。
+- 未指定扫描源时，Windows 使用安装版默认入口，macOS 及其他平台没有扫描源。
 
-## 真实遍历（macOS 云客户端，4b-2）
+## 开发遍历与 Windows 默认入口
 
-- `YOUKAI_GAME_SOURCE=traverse` 在 **darwin** 上接入已标定的驱动盘仓库遍历：预检只要求仓库页、列表形状与唯一转盘位；点击开始后先解析并锁定游戏窗口，若游戏未运行或没有合格窗口则立即停止并报告 `targetNotFound`，已打开时自动把游戏应用切到前台一次（扫描期间失焦仍停止）。随后按转盘位置 1→6 自动切换位置，并按一次面板访问准备筛选：打开→重置→勾选 S→关闭→要求漏斗 Active（S 未生效即停止，A/B 不进入列表；重置是否生效并入同一次校验，旧筛选残留是已知残余风险）；再回顶并确认，逐件点击/初始读取、等待详情归属、截帧接纳。S 选中态尚无像素探针；用户 2026-10-19/25 决定重置与 S 只共用一次面板访问和一次 Active 校验。回顶确认遇到位移、或 Lost 但未取得“最终比较 Undecided + 滑块稳定在顶部”的例外时继续向上，未取得稳定非移动的顶部确认不开始遍历（详见 [T5 §5](specs/t5-zzz-inventory-traversal.md#5-滚动衔接重复物品与末尾) 的 4b-2 实现状态）。回顶甩动本身的终局 Undecided 仅在最后一帧仍是可验证仓库列表时继续向上（探索动作，受 16 次与连续 2 次无进展上限，并从该帧重建基准）；最后一帧不是仓库列表或未收到帧时按页面无法验证停止；顶部确认的 Undecided 则不重拖。每位置自动准备失败即停止并保留已接纳结果，不做补偿动作。滚动判定自阶段 2（2026-10-30）起以选中框位移为主要证据、归一化相关与滚动条为辅助核对（`ScrollEvidenceMatcher`，见 [T5 §5](specs/t5-zzz-inventory-traversal.md#5-滚动衔接重复物品与末尾) 的阶段 2 实现状态）：candidate 须相对自身连续 2 次独立的 fresh 帧观测稳定才提交（复用帧为中性观测）；等待截止时间至少覆盖 `MotionStartBudget`，到 `ScrollBudget` 仍不停稳按 Lost 安全停止。设置 `YOUKAI_SCROLL_MATCHER=legacy` 可回退到阶段 2 之前的灰度 MAD 判定（现场排查用；不设置即用新判定）。当前入口仍要求用户手动把游戏打开到驱动盘仓库页；从待机/主菜单自动导航到仓库页尚未实现。
-- 该模式的 macOS 云客户端路径只在 darwin 可用；其他平台（以及 Windows 云客户端）没有已标定布局，入口直接拒绝并说明原因，不会猜测锚点或窗口身份。Windows 本地客户端自 W2c 起有自己的入口，见下一节；Windows 的 `observe` 演练仍按上一节要求提供目标身份。
-- 初始观测范围写入会话记录的 `observedScope`（`kind/page/layout/geometry/slots/startPosition/filterAtStart/sort`），不声称顶部或数量；`filterAtStart` 是准备前的漏斗状态，不代表本轮的 S 筛选声明。每件接纳的 `capture` 带 `position`（1–6）、逐位置重新计数的 `viewportIndex`与可选的一次性 `scrollEvidence`。普通准备的重置和 S 选中均已证实且接纳帧漏斗为 Active 时，内部观测另附 `rarityFilter:"S"`。详情行裁剪送识别，品质徽章与选中格边框作为上下文证据落盘、不送识别。
-- 与 `YOUKAI_DEV_SOURCE` 同时设置仍会拒绝启动；在 macOS 上未设置任何来源时保持生产默认（无扫描源）。这是开发/联调开关，不是面向用户的扫描模式选择。
+- **Windows 本地客户端。** 普通启动接入独立「驱动仓库」（`PageDriveStorage`），通过窗口发现与目标确认建立会话，无需设置环境变量。实际界面范围和动作见 [T5 §8](specs/t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)，权限、窗口和开始前激活见 [T2](specs/t2-platform-capture-input.md#windows-扫描前预检w2b权威说明)。游戏权限较高且预检提示不一致时，按提示以匹配的权限重新启动 Youkai。
+- **Windows 转盘调试。** 设置 `YOUKAI_GAME_SOURCE=traverse`、`YOUKAI_GAME_CLIENT=local` 和 `YOUKAI_GAME_EXE=<游戏 exe 完整路径>`，使用固定目标和「驱动盘仓库」入口。调试驱动仓库参数时可显式设置 `YOUKAI_GAME_SOURCE=drive-storage`。Windows 云客户端可做仅观测演练。
+- **macOS 云客户端调试。** 在 darwin 上设置 `YOUKAI_GAME_SOURCE=traverse`，手动进入「驱动盘仓库」后开始。流程、动作预算及证据见 [T5 §1–§7](specs/t5-zzz-inventory-traversal.md#1-推荐路径与范围)。日志中的 `position N prepared`、`position N scroll` 和 `checkpoint generation N saved` 分别对应号位准备、已提交推进和检查点。开发检查点位于 `~/Library/Application Support/Youkai Dev/sessions/<id>/checkpoints/`。
+- **滚动排查。** `YOUKAI_SCROLL_MATCHER=legacy` 仅影响转盘入口。驱动仓库固定使用滑块和卡片徽标的归属证据。
 
-日志确认要点：`dev scan source wired`、`scan <id> accepted`、每件盘一行 `item N recognized: name=… level=…`、每位置准备成功一行 `youkai: collect: position N prepared: S filter active, top confirmed`、每次已提交滚动一行 `youkai: collect: position N scroll <before> -> <after>: R rows, M correspondences`、`checkpoint generation N saved (… items)` 与结束行的检查点路径（开发应用数据根 `~/Library/Application Support/Youkai Dev/sessions/<id>/checkpoints/<gen>.json`）、退出时 `exit wrap-up complete`。当前实现的退出事件（⌘Q/关窗）异步触发明确退出收尾：停止活动会话 → 等待收尾与最终保存 → 关闭识别器 → 销毁 ORT 环境 → 释放占用；M3 改为关闭默认隐藏、仅明确退出走该收尾。
+Windows 托盘恢复和菜单行为见[窗口生命周期](specs/scanner-architecture.md#隐藏恢复与退出)，历史问题见[托盘诊断](reports/2026-11-03-windows-tray-diagnosis.md)。本地构建的 PE 清单警告及当时的扫描结果见[全量真机扫描报告](reports/2026-11-02-windows-local-field-acceptance.md)。
 
-## 真实遍历（Windows 本地客户端，1920x1080 首次全量真机扫描完成，参数未标定）
+扫描中的持久化和崩溃恢复见[架构 §5](specs/scanner-architecture.md#5-扫描会话与结果语义)。应用服务可用假识别器验证开始、保存失败重试和中断记录重开，运行 `go test ./internal/app`。OCR 资源缺失时相关集成测试会跳过。运行 `go test ./internal/ui` 可用 `ui.NewTester` 验证快照更新和界面状态。实际视图规则见[逐屏规格](design/uiux-2026-11/08-screens.md)。
 
-状态以[架构 §6 的 Windows 本地客户端遍历状态](specs/scanner-architecture.md#windows-本地客户端遍历状态1920x1080-首次全量真机扫描完成时序未标定)为唯一权威说明；这里只写开发运行方式。
+## 只读准备检查
 
-- **安装版默认扫描源（PR-05，P-01）：** Windows 构建在未设置任何环境变量时自动接入本地客户端的**驱动仓库**混排入口（`PageDriveStorage`），不需要 `YOUKAI_GAME_EXE`。目标识别、选择与完整预检以 [T2 §3.2](specs/t2-platform-capture-input.md#windows-扫描前预检w2b权威说明) 为准，准备页见 [08 §1.1](design/uiux-2026-11/08-screens.md#11-准备检查清单)。初次唯一候选直接选中并显示实际身份，选中不会自动开始；多候选、旧实例失效或用户显式“更换目标”后，未显式选择前“开始扫描”禁用，刷新也不自动重选。点“重新检查”重新枚举；开始时仍核对完整路径、HWND、PID 与进程启动时间并执行完整预检，真正输入前仍复核许可、目标和几何条件。
-- **环境变量（开发覆盖）：** `YOUKAI_GAME_SOURCE=traverse`、`YOUKAI_GAME_CLIENT=local`、`YOUKAI_GAME_EXE=<游戏 exe 完整路径>` 进入“驱动盘仓库”转盘入口，并固定一个开发目标；此时跳过候选列表，直接锁定该路径。三层都必须满足；缺 `YOUKAI_GAME_EXE` 或把客户端设为 `cloud` 都会在接线时拒绝并说明原因。普通启动的 Windows EXE 使用已验收的驱动仓库配置。只有需要实验覆盖时才显式设 `YOUKAI_GAME_SOURCE=drive-storage`，并按实验要求设置选项。`observe` 仍按上一节的方式工作。`YOUKAI_SCROLL_MATCHER=legacy` 只对旧“驱动盘仓库”入口生效；驱动仓库始终使用带滑块与卡片徽标证据的滚动匹配器，legacy 不再能绕过该页面的独立末端证据。
-- **权限（D-1）：** 必须以管理员身份运行 youkai，否则开始扫描时因游戏进程完整性级别更高而拒绝；程序清单不要求提权。点击在提权后有效，2026-11-02 的 1920×1080 全量扫描也在 `target=high self=high` 下完成；但仍以 T5 的动作效果证据为准。
-- **开始前激活。** Windows 向锁定的 HWND 请求一次前台，在 500 ms 内每 25 ms 核对实际前台。日志记录 `accepted after N ms` 或 `not foreground after 500 ms`，随后执行完整准备检查。开发自动开始可能需要手动聚焦游戏。最小化窗口由预检拒绝。机制和实测见[架构 §6](specs/scanner-architecture.md#windows-本地客户端遍历状态1920x1080-首次全量真机扫描完成时序未标定)。
-- **显示档位：** 首批只开放 1920×1080（窗口/无边框模式）。其他已知 16:9 档位与任意非 16:9 尺寸都会被预检拒绝并提示切换；列出的档位不等于已开放。
-- **参数状态：** 旧仓库的滚动停稳与两个拖拽时长仍沿用 macOS 云客户端的值，由 `WindowsLocalProfile` 集中声明；Windows 输入层的 `MaxDragDuration` 为 1500 ms，以容纳 1200 ms 滚动拖拽。驱动仓库由 `WindowsStorageProfileFor` 生成 `StorageLayout()` / `StorageCalibration()`，正常前进为三格滚轮（`WheelSteps=-3`），回顶为 `+3`，末尾使用独立的 `-1` 复检，其实际位移仍由滑块行程与卡片徽标重叠判定；它只打开 1920×1080 原生客户区，不调用 `ScaledLayout`。两个 1920×1080 验收候选的遍历诊断都包含 `panel_range_required=true`，一次面板访问各节点沿用 2 秒与连续三帧门槛。驱动仓库的滚动时序沿用共享 profile 的当前值，尚未用该页面独立标定；时序证据见 [T5 §8](specs/t5-zzz-inventory-traversal.md#8-windows-驱动仓库单页混排入口2026-11-22)。
-- **覆盖结论：** 每个面板都匹配“稀有度”时 `sort=verified`。整仓覆盖 `complete` 还需要筛选范围已证明、六个位置完整及格位账目闭合。缩放档丢弃原生排序和范围探针。标签模板当前仅验证“稀有度”，排序方向超出证明范围。
-- **真机证据：** Windows 1920×1080 的普通准备、整仓与补扫见 [T5 §3](specs/t5-zzz-inventory-traversal.md#3-开始前必须核对的页面条件)。三轮固定库存对账见[实施清单 M4](specs/scanner-implementation-plan.md#m4双平台交付验收)。早期布局和滑块样本见 [W3a 报告](reports/2026-11-02-windows-local-sample-round.md)。
-- **托盘诊断。** 先检查日志是否有 `tray created`，再验证左键恢复窗口、右键打开菜单。窗口生命周期以[架构 §5](specs/scanner-architecture.md#隐藏恢复与退出)为准，历史诊断见 [2026-11-03 报告](reports/2026-11-03-windows-tray-diagnosis.md)。
-- **Windows 构建诊断。** dev 链接曾报告 `.rsrc merge failure: multiple non-default manifests`，当次识别自检与扫描可运行。见[全量真机扫描报告](reports/2026-11-02-windows-local-field-acceptance.md)。
-
-持久化从扫描过程中开始：每次接纳观测（`internal/scan` 的接纳钩子）都会先写该件的证据图、再以 queued 状态把条目加入检查点文档，终结时只更新状态与载荷；崩溃后重开由 `internal/record` 把排队/运行条目标为中断未处理，已接纳的物品不会消失。
-
-应用服务层的行为（开始请求幂等与忙碌、保存失败可见可重试、重开读取中断记录等）由 `go test ./internal/app` 的服务层测试用假识别器覆盖，不依赖原生库；`internal/app` 的集成测试在 OCR 资源缺失时自动 `t.Skip`。
-
-主界面（`internal/ui`）由 `cmd/youkai` 组装：准备区持续显示前台扫描提示与停止方式，进度区显示阶段、可证实的五类计数与终止原因，结果区按采集序号列出全部条目（失败与未处理不消失）并展示证据图片、识别文本与模型分数，历史记录可重开已保存记录。界面只经订阅泵渲染服务快照（按会话与修订号丢弃旧更新），状态与视图行为由 `go test ./internal/ui` 用 `ui.NewTester` 覆盖。
-
-## 只读准备检查（PR-11）
-
-扫描页的检查清单在 PR-17 接线前有一个无窗口入口，供真机核对每项的结论、当前值、需要值、故障码与检查时间：设置 `YOUKAI_READINESS_CHECK=1` 运行一次；设置一个正时长（如 `60s`）则每秒重查一次并持续该时长。入口不建立会话、不取得扫描占用、不注册停止热键、不发送输入、不截图，也不创建窗口，因此不会抢游戏焦点。
+无窗口诊断入口可核对准备清单每项的结论、当前值、需要值、故障码与检查时间。设置 `YOUKAI_READINESS_CHECK=1` 运行一次；设置一个正时长（如 `60s`）则每秒重查一次并持续该时长。入口不建立会话、不取得扫描占用、不注册停止热键、不发送输入、不截图，也不创建窗口，因此不会抢游戏焦点。
 
 ```sh
 go run ./tools/fetchdeps -platform windows/amd64
@@ -236,7 +217,7 @@ OCR cgo 绑定接入后，两个 runner 都要编译 `internal/recognition` 的 
 
 ## 第三方资源下载
 
-OCR 运行库与模型不进 Git，由 `tools/fetchdeps` 按固定下载源与 SHA-256 获取。ONNX Runtime 的镜像回退条件、固定版本和摘要见 [T3](specs/t3-ocr-runtime-model-samples.md#固定组合与制品静态核查)。VC++ 运行库单独处理，见[实施清单的工程约定](specs/scanner-implementation-plan.md#已定的工程约定)。在仓库根目录运行，不需要 API key：
+ONNX Runtime 运行库与 PP-OCR 模型文件不进 Git，由 `tools/fetchdeps` 按固定下载源与 SHA-256 获取。ONNX Runtime 的镜像回退条件、固定版本和摘要见 [T3](specs/t3-ocr-runtime-model-samples.md#固定组合与制品静态核查)。VC++ 运行库单独处理，见[实施清单的工程约定](specs/scanner-implementation-plan.md#已定的工程约定)。在仓库根目录运行，不需要 API key：
 
 | 命令 | 用途 |
 | --- | --- |
@@ -257,20 +238,20 @@ OCR 运行库与模型不进 Git，由 `tools/fetchdeps` 按固定下载源与 S
 
 ## 打包与安装包
 
-两个目标平台的本地打包命令（先按上节下载对应平台资源；版本号取 `mygo.json`，当前 `0.0.1`）：
+两个目标平台的本地打包命令（先按上节下载对应平台资源；本地版本号取 `mygo.json`）：
 
 | 平台 | 命令 |
 | --- | --- |
 | macOS | `go run ./tools/fetchdeps -platform darwin/arm64 && MACOSX_DEPLOYMENT_TARGET=14.0 CGO_ENABLED=1 go tool mygo build -platform darwin/arm64` |
 | Windows 交叉 | `go run ./tools/fetchdeps -platform windows/amd64 && CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc go run ./tools/mygobuild -platform windows/amd64` |
 
-- 产物：macOS 为 ad-hoc 签名的 `Youkai.app` 与 DMG；Windows 为 `Youkai.exe`、随包资源与 NSIS 每用户安装包 `youkai-setup-0.0.1-amd64.exe`（`build/windows-amd64/`）。Windows 适配入口要求真实安装器及转换记录存在，缺失即失败；最终 `SHA256SUMS` 在输出根目录，无 updates 的 Package 也绑定安装包摘要。构建与核心 TEMP 回归通过不替代独立复审或正式发布许可。
+- 产物：macOS 为 ad-hoc 签名的 `Youkai.app` 与 DMG；Windows 为 `Youkai.exe`、随包资源与 NSIS 每用户安装包 `youkai-setup-<版本>-amd64.exe`（`build/windows-amd64/`）。Windows 适配入口要求真实安装器及转换记录存在，缺失即失败；最终 `SHA256SUMS` 在输出根目录，无 updates 的 Package 也绑定安装包摘要。构建与核心 TEMP 回归通过不替代独立复审或正式发布许可。
 - 自动更新与本地构建：`mygo.json` 带 `updates`（公钥与 GitHub 源）时，`mygo build` 会把更新源嵌入产物——本地不带私钥的构建只警告并跳过更新档案（`youkai-*-darwin-arm64.tar.gz`、`update-darwin-arm64.json`），安装该产物后仍会检查正式渠道的更新；带 `MYGO_UPDATER_PRIVATE_KEY` 时产出签名更新档案（本地演练见[下文](#自动更新的本地演练)）。需要完全关闭更新的构建（如交给测试的免更新制品）先从 `mygo.json` 移除 `updates` 再构建。`go run`/`go test` 与 `mygo dev` 的产物不嵌入更新源，应用内更新区显示“当前构建未启用自动更新”。
 - `CGO_ENABLED=1` 必须显式设置（MyGo 对未设置的环境默认 `CGO_ENABLED=0`）；`MACOSX_DEPLOYMENT_TARGET=14.0` 与 `mygo.json` 的 `macos.minimumSystemVersion` 一致（T7 最低系统候选），影响 C 代码编译与链接的最低系统标记，MyGo 不代设。
 - 资源布局：MyGo 把 `resources/` 与 `resources/<平台>/` 合并为应用资源根——macOS 是 `Youkai.app/Contents/Resources`，Windows 是 EXE 所在目录；识别器经 `internal/app` 的 `OCRResources` 从资源根的 `onnxruntime/`、`models/` 以绝对路径加载，不依赖工作目录。VC++ 运行库（4 个 x64 DLL）只由打包 workflow 从 Windows runner 放入 `resources/windows-amd64/` 顶层（即 EXE 同目录，见 `.gitignore`；本地交叉打包产物不含它们，不影响打包本身）。
 - 随包声明：`resources/THIRD-PARTY-NOTICES.md` 随所有平台分发；ORT 的 `LICENSE` 与 `ThirdPartyNotices.txt` 由 fetchdeps 放在 `onnxruntime/` 内。
 
-**识别自检（`YOUKAI_SELFTEST`）**：任何构建（含安装后的应用）在该环境变量非空时启动，会在触碰用户数据与占用锁之前加载随包 ORT 运行库与模型、识别一张内置固定样本（期望文本 `等级15/15`，取自 `internal/recognition` 的测试裁剪）并退出：成功退出码 0，失败非 0 并在 stderr 记录原因。用于验证安装布局（DMG 拷贝出的应用、Windows 安装目录）识别可用，是打包与开发开关，不是用户可见的图片导入功能。macOS 直接运行 `Youkai.app/Contents/MacOS/Youkai`；Windows EXE 为 GUI 子系统无控制台，用 PowerShell 重定向：
+**识别自检（`YOUKAI_SELFTEST`）**：任何构建（含安装后的应用）在该环境变量非空时启动，会在触碰用户数据与占用锁之前加载随包 ORT 运行库与模型、识别一张内置固定样本（期望文本 `等级15/15`，取自 `internal/recognition` 的测试裁剪）并退出。成功退出码为 0，失败为非 0 且原因写到 stderr。驱动仓库的 Windows 自检也核对内嵌号位模型和有效配置，见[打包校验](#windows-驱动仓库安装包和本地验收版)。用于验证安装布局（DMG 拷贝出的应用、Windows 安装目录）识别可用，是打包与开发开关，不是用户可见的图片导入功能。macOS 直接运行 `Youkai.app/Contents/MacOS/Youkai`；Windows EXE 为 GUI 子系统无控制台，用 PowerShell 重定向：
 
 ```powershell
 $env:YOUKAI_SELFTEST="1"
@@ -286,7 +267,7 @@ Get-Content err.txt
 - 各自运行 fetchdeps 并以显式 `CGO_ENABLED=1` 打包（macOS 另设 `MACOSX_DEPLOYMENT_TARGET=14.0`）。
 - **关闭自动更新**：两个 job 构建前用 `jq` 移除检出里 `mygo.json` 的 `updates` 段（不提交），产物因此不嵌入更新配置、不产出更新档案；识别自检日志首行的 `updates=disabled` 被强制断言。带更新签名的发布构建由标签触发的 Release workflow 承担，见[发布与自动更新](release.md)。
 - Windows job 用 `vswhere` 定位 runner 上 Visual Studio 的 `VC\Redist\MSVC` 下名称形如版本号的最新目录（`v145` 之类非版本目录不计），在其 `x64` 下取编号最高的 `Microsoft.VC14*.CRT`，把 `MSVCP140.dll`、`MSVCP140_1.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` 复制到 `resources/windows-amd64/` 顶层再打包，实际使用的版本目录与 CRT 目录名写入制品清单；不从 vc_redist 安装器解包、不进 Git。
-- 两个 job 都强制校验产物生成（缺 DMG、缺安装包——包括缺 NSIS 被跳过——或随包文件缺位都会失败），并在打包布局上运行识别自检（Windows job 因此能在 runner 上实际验证 ORT DLL、VC++ DLL 与模型的加载）。
+- 两个 job 都强制校验产物生成（缺 DMG、缺安装包——包括缺 NSIS 被跳过——或随包文件缺位都会失败），并在打包布局上运行识别自检（macOS 直接运行 `YOUKAI_SELFTEST=1`；Windows 调用 `scripts/verify-windows-package.ps1`，在验证 ORT DLL、VC++ DLL、模型、默认驱动仓库配置与内嵌 5/6 权重的同时，核对安装器内 EXE 与自检 EXE 的 SHA-256，见[下文](#windows-驱动仓库安装包和本地验收版)）。
 - 上传安装包、DMG 与制品清单（文件名、大小、SHA-256、原生库与模型摘要、VC++ 运行库版本、提交 SHA）为 workflow artifact；测试构建以提交 SHA 标识，不发布 Releases（正式发布与自动更新见[发布与自动更新](release.md)）。
 
 ### 自动更新的本地演练
@@ -298,7 +279,7 @@ Get-Content err.txt
 3. **拒绝路径**：同尺寸翻 1 字节的损坏归档、用另一把一次性密钥重签的清单，都在安装时报 `mygo: installing the update: the update is not signed with the app's key` 且不替换；签名字段缺失的清单在检查时报 `incomplete manifest`。
 4. **无私钥行为**：带 `updates` 但不设 `MYGO_UPDATER_PRIVATE_KEY` 的本地构建只警告 "Not signing an update" 并跳过更新档案，产物仍嵌入更新源（自检 `updates=enabled`，安装后可收到正式渠道更新）；按 Package workflow 的方式移除 `updates` 再构建，产物自检为 `updates=disabled`。
 
-未覆盖（只能在真实发布后验证）：真实 GitHub Releases 渠道隔离（`test-v` / latest）、差量更新、Windows 侧替换与重装后的行为，见[发布与自动更新](release.md)的升级实测清单。
+此轮只验证本地签名、校验和替换。真实渠道和 Windows 安装需使用[发布指南](release.md#发布后验证)的检查方法。
 
 ### 完整应用演练（安装 → 自动重启）
 
@@ -314,7 +295,7 @@ Get-Content err.txt
 2. **本地更新源**：`python3 -m http.server 8765 --bind 127.0.0.1` 服务新版归档与清单；归档用 `COPYFILE_DISABLE=1 tar -czf … -C <staging> YoukaiUpdTest.app` 制作——macOS 的 bsdtar 默认把扩展属性写成 `._*` AppleDouble 条目，多出的顶层条目会让 MyGo 拒绝归档（`the update holds no app bundle`）。清单（`update-darwin-arm64.json`）的 `signature` 为 Ed25519 对归档 SHA-256 摘要的签名（base64），一次性小程序用测试私钥生成即可。
 3. **演练运行**：`YOUKAI_DEV_AUTOUPDATE=1 <bundle>/Contents/MacOS/YoukaiUpdTest`——该开发开关让检查发现的新版本自动安装（仍遵守“扫描中禁止安装”），无需点击界面。诊断日志（`~/Library/Logs/Youkai Upd Test/youkai.log`）应依次出现：`version=0.0.1` → `update check: found 0.0.2 (running 0.0.1)` → `downloading and verifying` → `downloaded N bytes` → `0.0.2 installed` → `update installed, restarting` → `exit wrap-up complete` → `exit settled, relaunching into the installed update` → **`version=0.0.2`**（自动重启的新进程）→ `no version newer than 0.0.2`。2026-10-17 本机按此演练通过（下载 10,001,699 字节，1 秒内完成替换、收尾与重启）。
 
-未覆盖（只能在真实发布后验证，与上节合并看待）：真实渠道、差量更新，以及 **Windows 实机**的安装替换、自动重启与 HKCU `DisplayVersion` 刷新（本机只能交叉编译验证）。
+Windows 测试渠道的安装、替换与重启记录见 [M4](specs/scanner-implementation-plan.md#windows-签名测试发布)。
 
 ## 与 Windows 测试方式的关系
 
@@ -336,4 +317,4 @@ pwsh -File scripts/windows-build-portable.ps1 -Resources <已核资源目录> -O
 
 Windows Package 和 Release 通过 `scripts/verify-windows-package.ps1` 在清空扫描环境变量后运行成品自检，并核对安装器内的 EXE 与自检 EXE 的 SHA-256。Release 同时核对更新完整归档中的 EXE。
 
-原 Windows 便携版在 1920×1080 原生客户区扫描 1,006 件，用时 13 分 1.28 秒。逐格对账无漏扫、重复或错号，未处理为 0。采用同组权重和运行配置的主线候选已通过留存画面回放和安装包自检。完整更新归档也已用测试密钥签名并通过本地校验。实际安装后的整仓扫描和从 `v0.0.1` 升级仍待验收，步骤见[发布指南](release.md#windows-安装与升级验收)。
+原 Windows 便携版在 1920×1080 原生客户区扫描 1,006 件，用时 13 分 1.28 秒。逐格对账无漏扫、重复或错号，未处理为 0。正式制品的安装与升级步骤见[发布指南](release.md#windows-安装与升级验收)，发布后的结果留存见[发布后验证](release.md#发布后验证)。

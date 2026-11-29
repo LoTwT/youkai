@@ -41,7 +41,7 @@
 
 **[评审]** 评审者 Kimi 对同一失败帧做了纯离线复核：正确 4 行对齐的归一化相关（NCC）约 0.952，其他整行候选约 0.78–0.80；33 个持续帧的正确对齐 NCC 为 0.941–0.966。这个结果说明归一化特征有潜力，**但同一组现场帧不能兼作新阈值的独立验收**。
 
-见 [Kimi 评审会话](lody://session/ab09f5ca-0ffc-4cf8-b5af-ef08b9175a82?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)。
+见下文 [§8.1 Kimi 评审](#81-kimi-评审)（原始讨论留存在 2026-10-28 内部评审会话记录中）。
 
 **[控制者提供]** 2026-10-28 的消融实验结论是：安全逻辑（不猜、不去重、失败即停等）的测试覆盖较好；感知阈值此前没有被测试约束，已由 [#93](https://github.com/LoTwT/youkai/commit/e249db3) 补测试。
 
@@ -448,7 +448,7 @@ F4b 的补充证据：
 
 ### 8.1 Kimi 评审
 
-会话：[lody://session/ab09f5ca-0ffc-4cf8-b5af-ef08b9175a82](lody://session/ab09f5ca-0ffc-4cf8-b5af-ef08b9175a82?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)。总体立场：**有条件支持**，但不建议按原提案直接做“重新架构”。
+来源：2026-10-28 内部评审会话记录（Kimi，未公开托管）。总体立场：**有条件支持**，但不建议按原提案直接做“重新架构”。
 
 主要意见：
 
@@ -463,7 +463,7 @@ F4b 的补充证据：
 
 ### 8.2 Sol 评审
 
-会话：[lody://session/c0d3c7c0-9039-461a-b090-7d2fd2574ac1](lody://session/c0d3c7c0-9039-461a-b090-7d2fd2574ac1?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)。总体立场：**有条件支持**，建议“连续定位为主、有界重定位恢复、独立完整性核验”。
+来源：2026-10-28 内部评审会话记录（Sol，未公开托管）。总体立场：**有条件支持**，建议“连续定位为主、有界重定位恢复、独立完整性核验”。
 
 主要意见：
 
@@ -574,11 +574,11 @@ Q1–Q13 的处置：
 
 - 失败诊断：`~/Library/Logs/Youkai Dev/diagnostics/20261028-164452514-pos1-vp4-scroll-lost/manifest.json` 及同目录 49 张帧图。
 - F5 的 4 行末行锚点：`~/Library/Logs/Youkai Dev/diagnostics/20261028-110803218-pos1-vp4-scroll-lost-before-f5065.png`、`...after-f5166.png`、`20261028-111755048-pos1-vp4-scroll-lost-before-f5387.png`、`...after-f5503.png`；`~/Library/Logs/Youkai Dev/youkai.log` 第 1339、2137 行（`rows=4 matches=4`）。
-- F1–F7/F4b 真机核实：`~/Library/Logs/Youkai Dev/probes/20261029-f1f7/`（按 `f1`–`f7`、`f4b` 分目录）；原始报告见 [Lody 会话](lody://session/5d8c3567-63b3-485f-b97d-4a3de607a133?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)。
+- F1–F7/F4b 真机核实：`~/Library/Logs/Youkai Dev/probes/20261029-f1f7/`（按 `f1`–`f7`、`f4b` 分目录）；原始报告留存于 2026-10-29 内部现场核实会话记录（未公开托管）。
 - 现场日志：`~/Library/Logs/Youkai Dev/youkai.log`（2026-10-28 16:43–16:55，重点 2148–2393 行；2026-10-28 11:08/11:17 的滚动记录）；历史日志 `youkai.log.1`。
 - 代码：`internal/game/zzz/collect/inventory.go`、`pixelmatch.go`、`maccloud.go`、`cmd/youkai/main.go`、`internal/platform/keys.go`、`internal/ocrlayout/ocrlayout.go`。
 - 规格：[架构](../specs/scanner-architecture.md)、[T5](../specs/t5-zzz-inventory-traversal.md)、[#92 历史草案](../specs/position-retry-design.md)、[JSON/CSV v2](../specs/scan-json-format.md)、[扫描器背景与参考实现](../scanner-handoff.md)。
-- 评审：[Kimi 会话](lody://session/ab09f5ca-0ffc-4cf8-b5af-ef08b9175a82?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)、[Sol 会话](lody://session/c0d3c7c0-9039-461a-b090-7d2fd2574ac1?workspace=jh71jrcd7n3s48y9vbscr9p8w98dgyyz)。
+- 评审：2026-10-28 内部评审会话记录（Kimi、Sol，摘要见 [§8](#8-评审记录)）。
 - 外部固定版本：YAS `757689f0`、ZZZ-Scanner.Next `ff908911`、AdeptiScanner-ZZZ `96441078`、HSR-Scanner `cad008e2`、Inventory Kamera `01e08c05`；链接见第 3 节。
 
 ## 12. 2026-11-03 首版范围决定

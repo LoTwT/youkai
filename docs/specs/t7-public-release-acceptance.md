@@ -30,7 +30,7 @@
 | 自动更新 | 更新公钥自 0.0.1 随包内置；对升级构建验证从 GitHub Releases（`LoTwT/youkai`）检测、下载并安装经 MyGo 更新密钥签名的更新，升级后历史数据保留；扫描进行中不安装更新；测试版与正式版渠道分开（`test-v` / `v` 标签，见[发布与自动更新](../release.md)的升级实测清单）。macOS ad-hoc 签名下更新后录屏/辅助功能权限是否需重新授予，随后续版本交付时实测并写入说明。规则见[架构第 6 节](scanner-architecture.md#6-首版功能范围)。 |
 | 使用与问题定位 | 交付前台扫描说明、准备步骤、权限引导、支持配置、已知限制和问题反馈所需的版本/会话信息；截图及游戏账户信息不默认外传。 |
 
-用户的实机反馈应关联制品版本、系统与客户端版本、显示配置、操作步骤和实际结果；开发侧负责提供可复现步骤与自动检查，并修复失败项。构建成功、安装成功与游戏扫描通过分别记录，覆盖结论限于实际验证过的配置。
+用户的实机反馈应关联制品版本、系统与客户端版本、显示配置、操作步骤和实际结果；开发侧负责提供可复现步骤与自动检查，并修复失败项。构建成功、安装成功与游戏扫描通过分别记录，覆盖结论限于实际验证过的配置。正式版发布后的回归结果按[发布指南](../release.md#发布后验证)留存。
 
 ## 3. 不依赖付费证书的打包路线
 
@@ -39,7 +39,7 @@
 | Windows x64 | 生成应用 EXE 与 NSIS 安装包，不配置 youkai 的 Authenticode 发布者证书或签名服务；已有第三方文件签名不主动删除。 | 安装、卸载、资源加载、协议注册和首次启动；记录 SmartScreen、Smart App Control 或设备策略的实际表现。 |
 | macOS arm64（后续版本） | 生成 `.app` 与 DMG，采用无需开发者会员的 ad-hoc 本地签名，不配置 Developer ID 或公证凭据。 | 应用及内置原生代码的签名完整性、资源加载、首次打开、录屏/输入授权，以及重装或换版本后的权限体验。 |
 
-MyGo 当前分发文档说明 macOS 默认使用 ad-hoc 签名，Windows 的证书签名属于可配置步骤；NSIS 安装器与 DMG 制作仍需要对应打包工具。含 OCR 的 cgo 依赖还需要目标平台编译器。缺少打包工具而跳过安装包不能算完成，构建端下载工具与用户首次启动下载识别资源是两回事。依据 v0.10.0 的[固定分发文档](https://github.com/egoist/mygo/blob/ebde9399baf2734b3361856a53f4036859973d1d/docs/distribution.md)。历史双平台构建及实机安装仅覆盖当时的 M1 组合（mac 部分保留为后续版本基础；Release workflow 自 [#118](https://github.com/LoTwT/youkai/pull/118) 起只构建 Windows，见[实施清单 M1](scanner-implementation-plan.md#m1正式工程资源与会话底座)）。原版 MyGo v0.9.0 不满足 [T1 安装契约](t1-mygo-ui-distribution.md#资源和安装)；v0.10.0 的完整模板与 v0.9.0 相同，项目适配现绑定 v0.10.0，但 2026-11-14 的核心 TEMP 回归 27/27 仍属于 v0.9.0，本轮未在 Windows 重跑。该适配仍需独立复审；首轮 Windows headless OCR 自检只支持依赖加载，不验证真实安装器或 GUI。
+MyGo 当前分发文档说明 macOS 默认使用 ad-hoc 签名，Windows 的证书签名属于可配置步骤；NSIS 安装器与 DMG 制作仍需要对应打包工具。含 OCR 的 cgo 依赖还需要目标平台编译器。缺少打包工具而跳过安装包不能算完成，构建端下载工具与用户首次启动下载识别资源是两回事。依据 v0.10.0 的[固定分发文档](https://github.com/egoist/mygo/blob/ebde9399baf2734b3361856a53f4036859973d1d/docs/distribution.md)。历史双平台构建及实机安装仅覆盖当时的 M1 组合（mac 部分保留为后续版本基础；Release workflow 自 [#118](https://github.com/LoTwT/youkai/pull/118) 起只构建 Windows，见[实施清单 M1](scanner-implementation-plan.md#m1正式工程资源与会话底座)）。原版 MyGo v0.9.0 不满足 [T1 安装契约](t1-mygo-ui-distribution.md#资源和安装)；v0.10.0 的完整模板与 v0.9.0 相同，项目适配现绑定 v0.10.0。2026-11-14 的核心 TEMP 回归 27/27 属于 v0.9.0 基线，后续已由 Windows 实机安装器通过覆盖安装及运行中安装/卸载保护验证（见[2026-11-19 安装验收](../reports/2026-11-19-windows-install-and-rescan-acceptance.md)与 [M4](scanner-implementation-plan.md#m4双平台交付验收)）；单独的 headless OCR 自检只证明依赖加载，不替代真实安装器或 GUI 验证。
 
 商店外分发仍受操作系统检查。Mac 的 ad-hoc 签名不提供 Developer ID 身份或 Apple 公证，下载后的首次打开可能被 Gatekeeper 阻止（该平台随后续版本交付）；Apple 提供的单应用确认路径取决于系统和管理策略。Windows 未签名的新制品可能出现 SmartScreen 提示，强制策略或 Smart App Control 也可能直接阻止执行。首版说明需准确记录这些限制，不能承诺无提示启动或所有拦截都有继续按钮，也不把关闭整机保护作为安装步骤。[Apple 打开应用说明](https://support.apple.com/en-us/102445) · [Microsoft SmartScreen 说明](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) · [Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 

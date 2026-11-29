@@ -18,7 +18,7 @@
 
 ### 第五版组件与系统偏好
 
-2026-11-15 UXM-01 新增固定 Lobe `v0.0.0-20261110162706-5e5fea5ef9e2`，保留 Go 1.27.4、MyGo 0.9.0。组件、唯一 Config、稳定 Theme 指针、未缩放底值、系统字体与高对比适配见 [13](../design/uiux-2026-11/13-v5-visual-system.md#主题与控件)。内部字号受限的控件使用 MyGo 组合，原生 Table、DateInput、List 与受保护 DialogBase 保留。此为呈现迁移，软件渲染与交叉编译不替代 Windows 字体、IME 和实机 review。
+2026-11-15 UXM-01 迁移时新增固定 Lobe `v0.0.0-20261110162706-5e5fea5ef9e2`（当时沿用 Go 1.27.4、MyGo v0.9.0；当前框架版本已升至 MyGo v0.10.0，见 §3）。组件、唯一 Config、稳定 Theme 指针、未缩放底值、系统字体与高对比适配见 [13](../design/uiux-2026-11/13-v5-visual-system.md#主题与控件)。内部字号受限的控件使用 MyGo 组合，原生 Table、DateInput、List 与受保护 DialogBase 保留。此为呈现迁移，软件渲染与交叉编译不替代 Windows 字体、IME 和实机 review。
 
 ## 2. 关窗与使用提示
 
@@ -51,7 +51,7 @@ MyGo 的 [Menus and the tray](https://mygo.egoist.dev/docs/menus#tray-icons) 提
 - `mygo dev` 与正式打包会合并目标平台资源，直接 `go run` / `go test` 使用未合并的目录（[resources.go](https://github.com/egoist/mygo/blob/cf26587264f26ea68bd1b8abbf5c9723f35e0a70/cmd/mygo/resources.go)、[分发文档](https://mygo.egoist.dev/docs/distribution)）。应用组装时确定资源根，向 OCR 传入明确路径；测试显式提供资源根。开发时能加载不代表从开始菜单启动也能加载。
 - 模型、字典和原生运行库随版本分发，结果和截图写用户数据目录；安装后的用户不需要 Go、C 编译器或前端运行时。
 - NSIS 安装为每用户安装；Windows 构建端可自动下载 NSIS。上游在其他主机缺少 `makensis` 时会警告并跳过，本项目统一入口则把缺工具/缺安装包视为构建失败，不能据编译成功宣称完成打包。脚本没有 VC++ Runtime 安装步骤；当前入口见[开发指南](../development.md#打包与安装包)。
-- 安装/卸载的核心安全契约（2026-11-14 用户收窄）：应用仍运行即停止后续目标文件变更，提示从应用菜单退出并处理未保存内容/保存错误后重试；不发送关窗或强杀，不自动提交草稿，不改用户数据。项目内适配绑定 MyGo v0.10.0 与完整模板，替换两个完整 CloseApp；PS1 的用法注释与四个来源变量按 stable / `v` / `test-v` 渠道精确校验，未知渠道或漂移拒绝；检查放在实际最终 `$INSTDIR` 的文件操作之前，覆盖普通改目录、静默安装和卸载。只读 PowerShell/CIM 查询失败、缺工具、超时或未知返回码均拒绝，只有明确0才继续原NSIS动作；候选 Youkai 进程路径未知也拒绝，不把无路径系统进程一概当作应用。PS1删除独立强杀段，由同一NSIS检查最终 `/D` 目录，并向调用者传播异常/非零。最小 TEMP 回归27/27通过（v0.9.0 模板基线；v0.10.0 模板规范化后相同，本轮未在 Windows 重跑），待主控独立复审。
+- 安装/卸载的核心安全契约（2026-11-14 用户收窄）：应用仍运行即停止后续目标文件变更，提示从应用菜单退出并处理未保存内容/保存错误后重试；不发送关窗或强杀，不自动提交草稿，不改用户数据。项目内适配绑定 MyGo v0.10.0 与完整模板，替换两个完整 CloseApp；PS1 的用法注释与四个来源变量按 stable / `v` / `test-v` 渠道精确校验，未知渠道或漂移拒绝；检查放在实际最终 `$INSTDIR` 的文件操作之前，覆盖普通改目录、静默安装和卸载。只读 PowerShell/CIM 查询失败、缺工具、超时或未知返回码均拒绝，只有明确0才继续原NSIS动作；候选 Youkai 进程路径未知也拒绝，不把无路径系统进程一概当作应用。PS1删除独立强杀段，由同一NSIS检查最终 `/D` 目录，并向调用者传播异常/非零。最小 TEMP 回归27/27通过（v0.9.0 模板基线；v0.10.0 模板规范化后相同），后续已由 Windows 实机安装器验收确认运行中覆盖安装与卸载保护（见[2026-11-19 安装验收](../reports/2026-11-19-windows-install-and-rescan-acceptance.md)与 [M4](scanner-implementation-plan.md#m4双平台交付验收)）。
 - 用户本轮同意延期/未覆盖：检查后重新启动、完整OS级排斥、特殊路径别名/reparse、罕见权限组合和完整UI/W3矩阵；不再为这些边界加入锁/启动协议/ACL或迁移。标准NSIS卸载直接bootstrap返回0只表示worker启动，内部拒绝仍停止文件操作并提示；该返回码限制保留，未宣称修复。当前没有原生writer插件或自建卸载引导。完整事实和用户原话见[当前核心记录](../reports/2026-11-14-dependency-upgrade.md#r3-核心范围收敛与最小验证)。
 - MyGo 可生成 macOS `.app` 与 DMG，本地签名和 DMG 制作在 macOS 上执行。按用户选择采用 ad-hoc 签名，Developer ID 与公证不作为首版前提；macOS 制品与 DMG 已移出首版，保留为后续版本基础，路线见 [T7 第 3 节](t7-public-release-acceptance.md#3-不依赖付费证书的打包路线)。
 - 首版只交付 Windows 正式制品并在 Windows 上验收；macOS 制品随后续版本构建和验收。日常开发与 Windows 测试安排见[实施清单](scanner-implementation-plan.md#开发与-windows-测试方式)。
