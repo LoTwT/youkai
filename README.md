@@ -34,4 +34,6 @@ Youkai 通过前台截屏和鼠标操作扫描仓库，无需加载驱动、向�
 
 Youkai 使用 Go 和 MyGo。环境配置、运行和测试见[开发指南](docs/development.md)，主线的 Windows 扫描配置和安装包验证见[驱动仓库构建说明](docs/development.md#windows-驱动仓库安装包和本地验收版)。其他规格和验收记录见[文档索引](docs/index.md)。
 
+感谢 [ZZZ-Scanner.Next](https://github.com/ZztIsolation/ZZZ-Scanner.Next) 开源其扫描器。Youkai 独立实现了扫描流程，设计时参考了该项目确认截图归属和核对列表覆盖的做法。调研经过见[扫描器背景与参考实现](docs/scanner-handoff.md)。
+
 项目采用 [MIT 许可证](LICENSE)。随包依赖、模型和其他资源的许可见[第三方声明](resources/THIRD-PARTY-NOTICES.md)。
