@@ -21,14 +21,11 @@ import (
 	"github.com/LoTwT/youkai/internal/scan"
 )
 
-// checkpointBatchSize is the number of document changes — one per
-// admission and one per terminal outcome — accumulated before a
-// mid-session checkpoint generation is written. Every save rewrites the
-// whole document, so saving per change would be quadratic; the final
-// checkpoint at wrap-up always covers the remainder. The value is a
-// starting point — adjust it from measurements once real scans exist
-// (docs/specs/scanner-implementation-plan.md M2 记录冷启动与延迟).
+// A batch counts one change per persisted admission and one per terminal
+// outcome. Larger pipeline batches reduce full-document rewrites at the
+// cost of more changes between recoverable checkpoints.
 const checkpointBatchSize = 16
+const pipelinedCheckpointBatchSize = 64
 
 // scanPipelineCapacity is the bounded pipeline's capacity: the number of
 // observations admitted but not yet terminal. The first version keeps it
@@ -71,14 +68,11 @@ type recordStore interface {
 	DeleteAllRecords() (record.RecordDeletionBatch, error)
 }
 
-// recordDeliverer persists one session's record with admission-time
-// recording: the kernel's admission hook (scan.Config.OnAdmit) writes the
-// observation's evidence first and appends its item to the document in
-// the queued state, so every admitted observation is on a checkpoint the
-// moment it exists — a crash loses no admitted record, and recovery
-// marks the entries it left queued or running as interrupted unprocessed
-// instead of dropping them. The terminal records the kernel delivers
-// afterwards only update their item's state and payload.
+// recordDeliverer records admissions in sequence order. In synchronous
+// mode the admission hook writes evidence and appends the queued item.
+// In pipeline mode the hook reserves the item and the persistence stage
+// writes evidence before recognition. Recovery uses the last saved
+// checkpoint, marking its queued or running items as interrupted.
 //
 // Both entry points count towards the bounded batch that writes a new
 // checkpoint generation; the final generation, carrying the session's
@@ -90,22 +84,26 @@ type recordDeliverer struct {
 	store    recordStore
 	recordID string
 	shell    record.SessionShell
-	// onChange is invoked after every admission or terminal update that
-	// changed the save state, so subscribers learn about saved and
-	// pending counts. It is called without the deliverer's lock held and
-	// only from the kernel's producer and worker goroutines — never from
-	// finish or retry, whose callers hold the service lock and would
-	// deadlock.
+	// onChange reports persisted admissions and terminal outcomes outside
+	// the deliverer's locks. The service notifies after finish and retry.
 	onChange        func()
 	admissionTiming bool
 	batchEvidence   bool
-
-	mu sync.Mutex
+	admitPipeline   bool
+	// Pipelined checkpoint writers take saveIO before mu and keep saveIO
+	// across disk I/O so a newer snapshot cannot overtake an older one.
+	saveIO sync.Mutex
+	mu     sync.Mutex
 	// items holds one item per admitted sequence, in admission order —
 	// which is sequence order, the producer being single. Items start
 	// queued and are updated in place when their terminal record
 	// arrives.
 	items []record.ItemRecord
+	// In pipeline mode, snapshots include only this prefix of items.
+	persistedItems int
+	// Final traversal scope can refer to items still awaiting persistence.
+	// Apply it only once all admissions and deliveries have drained.
+	finalScope json.RawMessage
 	// evidence indexes exactly the evidence the document references.
 	evidence []record.EvidenceFile
 	// sinceSave counts document changes since the last successful save.
@@ -161,12 +159,8 @@ func newRecordDeliverer(store recordStore, shell record.SessionShell, onChange f
 	}
 }
 
-// Admitted persists one admitted observation: its evidence images are
-// written completely and closed first, then its item joins the document in
-// the queued state, then a batched checkpoint saves when due. The store
-// syncs the evidence cited by that checkpoint before writing it, so capture
-// no longer pays one device flush per image. It implements the kernel's
-// admission hook and runs on the controller's producer goroutine.
+// Admitted registers a queued item on the producer goroutine. In
+// synchronous mode it also writes the evidence and saves any due batch.
 //
 // An evidence failure does not withdraw the admission — the kernel
 // already assigned the sequence number, and the captured count must
@@ -178,12 +172,12 @@ func (d *recordDeliverer) Admitted(seq scan.Seq, observation any) error {
 	var checkpoint time.Duration
 	var phases evidenceWriteTiming
 	var timing *evidenceWriteTiming
-	if d.admissionTiming {
+	if d.admissionTiming && !d.admitPipeline {
 		started = time.Now()
 		timing = &phases
 	}
 	d.mu.Lock()
-	if d.admissionTiming {
+	if timing != nil {
 		locked = time.Now()
 	}
 	if d.finished {
@@ -197,7 +191,14 @@ func (d *recordDeliverer) Admitted(seq scan.Seq, observation any) error {
 		d.mu.Unlock()
 		return fmt.Errorf("app: record %s: admission %d out of order, want %d", d.recordID, seq, len(d.items)+1)
 	}
-	item, evidence, evErr := d.buildAdmittedLocked(seq, observation, timing)
+	if d.admitPipeline {
+		d.items = append(d.items, record.ItemRecord{
+			Sequence: int64(seq), Status: record.StatusQueued, Quality: record.QualityNotEvaluated,
+		})
+		d.mu.Unlock()
+		return nil
+	}
+	item, evidence, evErr := d.buildAdmitted(seq, observation, timing)
 	if d.admissionTiming {
 		evidenceDone = time.Now()
 	}
@@ -231,6 +232,36 @@ func (d *recordDeliverer) Admitted(seq scan.Seq, observation any) error {
 	return err
 }
 
+// persistAdmission runs on the kernel's ordered persistence stage. A
+// checkpoint can reference only the prefix whose evidence is complete.
+func (d *recordDeliverer) persistAdmission(seq scan.Seq, observation any) error {
+	item, evidence, err := d.buildAdmitted(seq, observation, nil)
+	d.saveIO.Lock()
+	d.mu.Lock()
+	idx := int(seq) - 1
+	if d.finished || idx != d.persistedItems || idx >= len(d.items) {
+		d.mu.Unlock()
+		d.saveIO.Unlock()
+		return fmt.Errorf("app: record %s: unexpected persistence sequence %d", d.recordID, seq)
+	}
+	d.items[idx] = item
+	d.evidence = append(d.evidence, evidence...)
+	d.persistedItems++
+	d.sinceSave++
+	if err == nil && d.saveErr == nil && d.finalScope == nil && d.sinceSave >= pipelinedCheckpointBatchSize {
+		err = d.saveLocked()
+	}
+	if err != nil {
+		d.saveErr = err
+	}
+	d.mu.Unlock()
+	d.saveIO.Unlock()
+	if d.onChange != nil {
+		d.onChange()
+	}
+	return err
+}
+
 // Deliver implements scan.Deliverer: the terminal record of an admitted
 // observation updates its item's state and payload in place. The
 // observation itself — evidence, observed payload, sequence — was sealed
@@ -246,6 +277,10 @@ func (d *recordDeliverer) Deliver(rec scan.Record) error {
 		d.mu.Unlock()
 		return fmt.Errorf("app: record %s: terminal record for sequence %d, which was never admitted", d.recordID, rec.Seq)
 	}
+	if d.admitPipeline && idx >= d.persistedItems {
+		d.mu.Unlock()
+		return fmt.Errorf("app: record %s: terminal record for sequence %d before evidence persistence", d.recordID, rec.Seq)
+	}
 	item := &d.items[idx]
 	if item.Status != record.StatusQueued && item.Status != record.StatusRunning {
 		// Already terminal: the kernel's exactly-once delivery makes
@@ -259,7 +294,7 @@ func (d *recordDeliverer) Deliver(rec scan.Record) error {
 	}
 	d.sinceSave++
 	var err error
-	if d.sinceSave >= checkpointBatchSize {
+	if !d.admitPipeline && d.sinceSave >= checkpointBatchSize {
 		err = d.saveLocked()
 	}
 	if err != nil {
@@ -272,14 +307,13 @@ func (d *recordDeliverer) Deliver(rec scan.Record) error {
 	return err
 }
 
-// buildAdmittedLocked writes one observation's evidence and builds its
+// buildAdmitted writes one observation's evidence and builds its
 // queued item. Evidence first: every image is completely written and
 // closed before any checkpoint may reference it; the store enforces the
 // write-once discipline and syncs the cited files when that checkpoint is
 // saved. A failing line does not stop the others — the evidence that
 // survives is what the record keeps — and the first error is returned.
-// Callers hold mu.
-func (d *recordDeliverer) buildAdmittedLocked(seq scan.Seq, observation any, timing *evidenceWriteTiming) (record.ItemRecord, []record.EvidenceFile, error) {
+func (d *recordDeliverer) buildAdmitted(seq scan.Seq, observation any, timing *evidenceWriteTiming) (record.ItemRecord, []record.EvidenceFile, error) {
 	item := record.ItemRecord{
 		Sequence: int64(seq),
 		Status:   record.StatusQueued,
@@ -480,16 +514,12 @@ func applyTerminalLocked(item *record.ItemRecord, rec scan.Record) error {
 	return nil
 }
 
-// observeScope records the range the traversal's precheck actually
-// observed (T5 §3). It amends the shell's ObservedScope — the declared
-// Scope stays untouched — copies the per-position conclusions into the
-// stable PositionLedger, and persists with the very next checkpoint, so
-// the observed range survives a crash right after the precheck. A
-// report that is not a JSON document is refused, not silently dropped:
-// the record only keeps what verifies. The returned error is the
-// unresolved persistence failure; Prepare turns the first one into a
-// storage fault before any input is permitted.
+// observeScope saves the precheck report before input opens. In pipeline
+// mode the later, post-traversal report joins the final checkpoint after
+// the persistence stage drains. Prepare treats an error as a storage fault.
 func (d *recordDeliverer) observeScope(raw json.RawMessage) error {
+	d.saveIO.Lock()
+	defer d.saveIO.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.finished {
@@ -499,6 +529,19 @@ func (d *recordDeliverer) observeScope(raw json.RawMessage) error {
 		d.saveErr = fmt.Errorf("app: record %s: observed scope is not a JSON document: %q", d.recordID, raw)
 		return d.saveErr
 	}
+	if d.admitPipeline && (len(d.shell.ObservedScope) > 0 || len(d.items) > 0) {
+		d.finalScope = append(json.RawMessage(nil), raw...)
+		return d.saveErr
+	}
+	d.setObservedScopeLocked(raw)
+	d.sinceSave++
+	if d.saveErr == nil {
+		d.saveErr = d.saveLocked()
+	}
+	return d.saveErr
+}
+
+func (d *recordDeliverer) setObservedScopeLocked(raw json.RawMessage) {
 	d.shell.ObservedScope = append(json.RawMessage(nil), raw...)
 	if status, ok := observedCoverage(raw); ok {
 		if !d.completeCoverageAllowed {
@@ -517,14 +560,6 @@ func (d *recordDeliverer) observeScope(raw json.RawMessage) error {
 		// ledger looking current: readers go back to "cannot list".
 		d.shell.PositionLedger = nil
 	}
-	d.sinceSave++
-	if d.saveErr == nil {
-		d.saveErr = d.saveLocked()
-	}
-	if d.saveErr == nil {
-		d.sinceSave = 0
-	}
-	return d.saveErr
 }
 
 // observedCoverage reads the coverage conclusion the traversal wrote into
@@ -547,24 +582,37 @@ func observedCoverage(raw json.RawMessage) (record.CoverageStatus, bool) {
 }
 
 // saveLocked writes the document under construction as a new checkpoint
-// generation. The captured count is the admitted count — every admitted
-// observation is in the document, whatever its state. Callers hold mu.
+// generation. The captured count reflects the persisted prefix in pipeline
+// mode. Callers hold mu and, in pipeline mode, also saveIO.
 func (d *recordDeliverer) saveLocked() error {
-	d.shell.CapturedCount = int64(len(d.items))
+	count := len(d.items)
+	if d.admitPipeline {
+		count = d.persistedItems
+	}
+	d.shell.CapturedCount = int64(count)
 	doc := record.Checkpoint{
 		Session:  d.shell,
-		Items:    append([]record.ItemRecord(nil), d.items...),
+		Items:    append([]record.ItemRecord(nil), d.items[:count]...),
 		Evidence: append([]record.EvidenceFile(nil), d.evidence...),
+	}
+	pending := d.sinceSave
+	if d.admitPipeline {
+		d.mu.Unlock()
 	}
 	started := time.Now()
 	gen, err := d.store.SaveCheckpoint(d.recordID, doc)
 	elapsed := time.Since(started)
+	size := int64(-1)
+	if err == nil {
+		if bytes, sizeErr := d.store.CheckpointBytes(d.recordID, gen); sizeErr == nil {
+			size = bytes
+		}
+	}
+	if d.admitPipeline {
+		d.mu.Lock()
+	}
 	if err != nil {
 		return fmt.Errorf("app: save checkpoint of %s: %w", d.recordID, err)
-	}
-	size, sizeErr := d.store.CheckpointBytes(d.recordID, gen)
-	if sizeErr != nil {
-		size = -1
 	}
 	d.savedGeneration = gen
 	if d.cacheLiveSnapshot {
@@ -573,8 +621,8 @@ func (d *recordDeliverer) saveLocked() error {
 		doc.SavedRevision = gen
 		d.savedLiveSnapshot.Store(&doc)
 	}
-	d.savedItems = len(d.items)
-	d.sinceSave = 0
+	d.savedItems = count
+	d.sinceSave -= pending
 	log.Printf("youkai: scan %s: checkpoint generation %d saved (%d items, %d bytes, %d ms)",
 		d.recordID, gen, d.savedItems, size, elapsed.Milliseconds())
 	return nil
@@ -589,6 +637,8 @@ func (d *recordDeliverer) saveLocked() error {
 // generation as the last valid state and the pending changes in memory;
 // retry clears it.
 func (d *recordDeliverer) finish(final scan.Snapshot) error {
+	d.saveIO.Lock()
+	defer d.saveIO.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.finished {
@@ -610,6 +660,11 @@ func (d *recordDeliverer) finish(final scan.Snapshot) error {
 			d.finalRefused = true
 			return d.saveErr
 		}
+	}
+	if d.finalScope != nil {
+		d.setObservedScopeLocked(d.finalScope)
+		d.finalScope = nil
+		d.sinceSave++
 	}
 	ended := nowUTC()
 	d.shell.EndedAt = &ended
@@ -634,6 +689,8 @@ func (d *recordDeliverer) finish(final scan.Snapshot) error {
 // Without that settlement a successful retry would persist a mid-flight
 // row as the final result.
 func (d *recordDeliverer) retry() error {
+	d.saveIO.Lock()
+	defer d.saveIO.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.saveErr == nil {
@@ -692,7 +749,7 @@ func (d *recordDeliverer) status() saveStatus {
 	defer d.mu.Unlock()
 	return saveStatus{
 		saved:         d.savedItems,
-		pending:       d.saveErr != nil || d.sinceSave > 0,
+		pending:       d.saveErr != nil || d.sinceSave > 0 || d.savedItems < len(d.items),
 		err:           d.saveErr,
 		finalFailures: d.finalSaveFailures,
 	}

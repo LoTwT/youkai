@@ -42,7 +42,7 @@ import (
 	"time"
 )
 
-// Config configures one session. All fields except Workers are required.
+// Config configures one session. Workers, OnAdmit and PersistAdmission are optional.
 type Config struct {
 	// ID identifies the session within the process. The application
 	// service generates it when accepting a start request; it must be
@@ -66,13 +66,17 @@ type Config struct {
 	// OnAdmit, when non-nil, is called right after an observation was
 	// admitted and before its task reaches the recognition workers, on
 	// the admitting goroutine (the controller's producer). The
-	// persistence layer records the admission there — evidence first,
-	// then the queued item — so an admitted observation survives a crash
-	// even when it never reaches a terminal outcome. The call happens
+	// persistence layer records the queued admission, either here or in
+	// the optional ordered persistence stage below. The call happens
 	// outside the kernel's state lock; a non-nil error is reported as a
 	// storage fault, which cuts collection like a delivery failure and
 	// never cancels finalization.
 	OnAdmit func(seq Seq, observation any) error
+	// PersistAdmission runs on a single goroutine in sequence order before
+	// recognition. An error stops collection and recognition, but the
+	// callback still runs for every admitted observation. It must be able
+	// to run after the controller returns or the scan context is cancelled.
+	PersistAdmission func(seq Seq, observation any) error
 }
 
 // Session is one scan session kernel. It is safe for concurrent use by the
@@ -133,10 +137,12 @@ type Session struct {
 	// inherit it — the finalizer runs on its own, uncancelled lifecycle.
 	scanCtx    context.Context
 	cancelScan context.CancelFunc
-	// taskCh is the bounded task queue. Producers send under mu (never
-	// blocking, because capacity bounds outstanding tasks); workers
-	// receive; the finalizer closes it once the producer returned.
+	// taskCh feeds the recognition workers. The finalizer closes it after
+	// the producer returns and the optional persistence stage drains.
 	taskCh chan Task
+	// The same capacity reservation bounds both queues combined.
+	admissionCh   chan Task
+	admissionDone chan struct{}
 	// capCh is the capacity semaphore, filled with Capacity tokens at
 	// start. Acquire takes a token, a terminal transition or Discard
 	// returns it.
@@ -197,8 +203,29 @@ func Start(cfg Config) (*Session, error) {
 	for i := 0; i < cfg.Capacity; i++ {
 		s.capCh <- struct{}{}
 	}
+	if cfg.PersistAdmission != nil {
+		s.admissionCh = make(chan Task, cfg.Capacity)
+		s.admissionDone = make(chan struct{})
+		go s.persistAdmissions()
+	}
 	go s.runProducer()
 	return s, nil
+}
+
+func (s *Session) persistAdmissions() {
+	defer close(s.admissionDone)
+	for task := range s.admissionCh {
+		err := s.cfg.PersistAdmission(task.Seq, task.Observation)
+		s.mu.Lock()
+		if err != nil {
+			s.faultLocked(CodeStorageFailure, err, s.phase, true)
+		}
+		if !s.stopping {
+			// This task still holds its reservation, so taskCh has room.
+			s.taskCh <- task
+		}
+		s.mu.Unlock()
+	}
 }
 
 // ID returns the session identity.
@@ -429,7 +456,12 @@ func (s *Session) finalize(fromProducer bool) {
 		// The stop path: wait until the producer has really returned.
 		<-s.producerDone
 	}
-	// The producer has returned, so no task can be sent anymore.
+	// Every admission must finish its evidence writes before its terminal
+	// record is delivered, including entries marked unprocessed at stop.
+	if s.admissionCh != nil {
+		close(s.admissionCh)
+		<-s.admissionDone
+	}
 	close(s.taskCh)
 	// Wait for the workers: in-flight recognition returns (terminated by
 	// the cancelled context after a stop, or finished normally during a

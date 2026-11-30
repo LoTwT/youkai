@@ -311,7 +311,7 @@ Mac 上的 Windows 交叉编译检查只用于尽早发现编译与平台隔离�
 pwsh -File scripts/windows-build-portable.ps1 -Resources <已核资源目录> -Output <新便携目录>
 ```
 
-从当前主线构建的 Windows 安装版默认扫描游戏内「驱动仓库」，并与本地 QA 便携版从同一源码编入 [5/6 徽标权重](specs/t3-ocr-runtime-model-samples.md#驱动仓库-56-徽标权重)。七项优化随正常启动生效，包括同帧匹配复用、点击前快速确认、详情采样节拍、滚动复用、按件批量保存证据、扫描期间读取已保存快照，以及收尾后从磁盘重读。用户在游戏内手动打开仓库页面后开始扫描。
+从当前主线构建的 Windows 安装版默认扫描游戏内「驱动仓库」，并与本地 QA 便携版从同一源码编入 [5/6 徽标权重](specs/t3-ocr-runtime-model-samples.md#驱动仓库-56-徽标权重)。同帧匹配复用、点击前快速确认、详情采样节拍、滚动复用、按件批量保存证据、扫描期间读取已保存快照、收尾后从磁盘重读，以及[有序接纳持久化](specs/scanner-architecture.md#保存校对与导出)随正常启动生效。用户在游戏内手动打开仓库页面后开始扫描。
 
 本地 QA 包使用独立应用数据根。运行 `Start-Youkai.cmd` 可清除继承的开发覆盖值，`Start-Youkai.cmd --self-test` 可验证模型、有效配置和 OCR 资源。脚本支持用 `-GlyphModel` 和 `-ExpectedGlyphSHA256` 在本机做 overlay 实验；通过正式自检需要仓库固定的参数。对外安装文件应使用 Package 或 Release 工作流。
 

@@ -204,6 +204,11 @@ func (s *Session) submitLocked(sessionID ID, seq Seq, recognition Recognition) (
 	if old.IsTerminal() {
 		return Record{}, false, fmt.Errorf("scan: sequence %d is already %s; duplicate outcome rejected", seq, old)
 	}
+	if s.admissionCh != nil && old == StateQueued {
+		// A queued task may still be writing evidence. Only a dispatched
+		// recognition task can deliver a result and release its slot.
+		return Record{}, false, fmt.Errorf("scan: sequence %d has not started recognition", seq)
+	}
 	switch {
 	case recognition.Failed != nil:
 		e.state = StateFailed

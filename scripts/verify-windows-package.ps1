@@ -52,7 +52,7 @@ try {
         $profile.pageUnknownTrace -or $profile.config.fastBadges -isnot [bool] -or $profile.config.fastBadges) {
         throw 'The executable is missing the verified badge model or uses an unsupported production configuration'
     }
-    foreach ($setting in 'reuseFrameMatch', 'fastBeforeClick', 'pacedDetail', 'batchEvidence', 'savedSnapshot', 'deferWrapRead', 'reuseScrollPages') {
+    foreach ($setting in 'reuseFrameMatch', 'fastBeforeClick', 'pacedDetail', 'batchEvidence', 'admissionPipeline', 'savedSnapshot', 'deferWrapRead', 'reuseScrollPages') {
         if ($profile.config[$setting] -isnot [bool] -or -not $profile.config[$setting]) {
             throw "The executable did not enable the verified Windows drive storage option: $setting"
         }
