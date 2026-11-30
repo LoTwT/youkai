@@ -583,6 +583,11 @@ func (s *Service) Start(req StartRequest) (StartOutcome, error) {
 	})
 	deliverer.batchEvidence = s.cfg.Storage.BatchEvidence
 	deliverer.cacheLiveSnapshot = s.cfg.Storage.SavedSnapshot
+	deliverer.admitPipeline = s.cfg.Storage.AdmissionPipeline
+	var persistAdmission func(scan.Seq, any) error
+	if deliverer.admitPipeline {
+		persistAdmission = deliverer.persistAdmission
+	}
 	// A controller whose traversal reports the range it observed during
 	// preparation (T5 §3) gets the deliverer's sink wired in before the
 	// session starts, so the observed range reaches the record.
@@ -603,10 +608,9 @@ func (s *Service) Start(req StartRequest) (StartOutcome, error) {
 		Controller: gateController(spec.Controller, ready),
 		Recognizer: recognizer,
 		Deliverer:  deliverer,
-		// The admission hook persists every admitted observation —
-		// evidence first, then its queued item — before its task reaches
-		// the workers, so a crash never loses an admitted record.
-		OnAdmit: deliverer.Admitted,
+		// Evidence persistence precedes recognition in both modes.
+		OnAdmit:          deliverer.Admitted,
+		PersistAdmission: persistAdmission,
 	})
 	if err != nil {
 		return discardRecord(err)
@@ -983,10 +987,9 @@ func logSessionTrigger(id scan.ID, final scan.Snapshot) {
 }
 
 // RetrySave re-attempts the pending persistence of the active session
-// after a save failure: buffered evidence is written again, the document
-// extends and a new generation is saved. It is a no-op while nothing
-// failed. A successful retry of a failed final save frees the active
-// slot.
+// after a save failure by writing a new checkpoint of the persisted
+// evidence and results. It is a no-op while nothing failed. A successful
+// retry of a failed final save frees the active slot.
 func (s *Service) RetrySave() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

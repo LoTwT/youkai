@@ -27,13 +27,14 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := storageconfig.Config{
-		ReuseFrameMatch:  true,
-		FastBeforeClick:  true,
-		PacedDetail:      true,
-		BatchEvidence:    true,
-		SavedSnapshot:    true,
-		DeferWrapRead:    true,
-		ReuseScrollPages: true,
+		ReuseFrameMatch:   true,
+		FastBeforeClick:   true,
+		PacedDetail:       true,
+		BatchEvidence:     true,
+		AdmissionPipeline: true,
+		SavedSnapshot:     true,
+		DeferWrapRead:     true,
+		ReuseScrollPages:  true,
 	}
 	if actual.Source != "drive-storage" || actual.Config != want ||
 		len(actual.Model.Version) != 64 || len(actual.Model.SHA256) != 64 {
@@ -42,11 +43,26 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 	if mac := storageconfig.ForApp("darwin", envOf(nil)); mac != (storageconfig.Config{}) {
 		t.Fatalf("unexpected macOS defaults: %+v", mac)
 	}
+	if defaults := storageconfig.ForApp("windows", envOf(nil)); defaults != want {
+		t.Fatalf("unexpected Windows defaults without overrides: %+v", defaults)
+	}
 }
 
 func TestWindowsStorageSelfTestRejectsDifferentSettings(t *testing.T) {
 	env := envOf(map[string]string{"YOUKAI_GAME_SOURCE": "drive-storage"})
 	if _, err := verifyWindowsStorageSelfTest(env); err == nil {
 		t.Fatal("expected the self-test to reject an explicit drive-storage source without the verified settings")
+	}
+}
+
+func TestDeveloperStorageAdmissionPipelineOverride(t *testing.T) {
+	for _, value := range []string{"", "0", "1"} {
+		env := envOf(map[string]string{
+			"YOUKAI_GAME_SOURCE":                "drive-storage",
+			"YOUKAI_STORAGE_ADMISSION_PIPELINE": value,
+		})
+		if got := storageconfig.ForApp("windows", env).AdmissionPipeline; got != (value == "1") {
+			t.Errorf("developer override %q enabled the pipeline: %t", value, got)
+		}
 	}
 }
