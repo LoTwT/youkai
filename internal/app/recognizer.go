@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
 	"log"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/LoTwT/youkai/internal/game/zzz"
 	"github.com/LoTwT/youkai/internal/game/zzz/collect"
@@ -59,7 +62,7 @@ func newOCRRecognizer(resourcesRoot string) (Recognizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &lineRecognizer{rec: rec}, nil
+	return &lineRecognizer{rec: rec, cache: make(map[ocrLineKey]cachedOCRLine)}, nil
 }
 
 // lineRecognizer adapts the OCR recognizer to the scan kernel's
@@ -75,7 +78,74 @@ func newOCRRecognizer(resourcesRoot string) (Recognizer, error) {
 // explicit-exit wrap-up, never per scan (docs/specs/scanner-architecture.md
 // §4 释放顺序).
 type lineRecognizer struct {
-	rec *recognition.Recognizer
+	rec interface {
+		Recognize(context.Context, image.Image) (recognition.Result, error)
+		Close() error
+	}
+	cacheMu sync.Mutex
+	cache   map[ocrLineKey]cachedOCRLine
+}
+
+const ocrLineCacheCapacity = 4096
+
+type ocrLineKey struct {
+	size   image.Point
+	digest [sha256.Size]byte
+}
+
+type cachedOCRLine struct {
+	pixels string
+	result recognition.Result
+}
+
+func (r *lineRecognizer) recognizeLine(ctx context.Context, img image.Image) (recognition.Result, error) {
+	size, pixels := ocrLinePixels(img)
+	if pixels == nil {
+		return r.rec.Recognize(ctx, img)
+	}
+	key := ocrLineKey{size: size, digest: sha256.Sum256(pixels)}
+	r.cacheMu.Lock()
+	entry, found := r.cache[key]
+	r.cacheMu.Unlock()
+	// Compare the visible bytes so even a digest collision cannot yield a hit.
+	if found && entry.pixels == string(pixels) {
+		if err := ctx.Err(); err != nil {
+			return recognition.Result{}, err
+		}
+		return entry.result, nil
+	}
+	result, err := r.rec.Recognize(ctx, img)
+	if err != nil {
+		return result, err
+	}
+	entry = cachedOCRLine{pixels: string(pixels), result: result}
+	r.cacheMu.Lock()
+	if r.cache == nil {
+		r.cache = make(map[ocrLineKey]cachedOCRLine)
+	}
+	if len(r.cache) == ocrLineCacheCapacity {
+		if _, exists := r.cache[key]; !exists {
+			clear(r.cache)
+		}
+	}
+	r.cache[key] = entry
+	r.cacheMu.Unlock()
+	return result, nil
+}
+
+func ocrLinePixels(img image.Image) (image.Point, []byte) {
+	rgba, ok := img.(*image.RGBA)
+	if !ok || rgba == nil || rgba.Rect.Empty() {
+		return image.Point{}, nil
+	}
+	size := rgba.Rect.Size()
+	stride := rgba.Stride
+	// Check by division before multiplying so malformed headers cannot wrap.
+	if stride <= 0 || stride%4 != 0 || stride/4 != size.X || size.Y <= 0 || size.Y > len(rgba.Pix)/stride {
+		return image.Point{}, nil
+	}
+	// RGBA.SubImage rebases Pix to Rect.Min and keeps the parent's stride.
+	return size, rgba.Pix[:stride*size.Y]
 }
 
 // Recognize implements scan.Recognizer. A hard recognition error that
@@ -98,7 +168,7 @@ func (r *lineRecognizer) Recognize(ctx context.Context, task scan.Task, submit s
 		if ctx.Err() != nil {
 			return nil
 		}
-		line, err := r.rec.Recognize(ctx, crop.Image)
+		line, err := r.recognizeLine(ctx, crop.Image)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil
