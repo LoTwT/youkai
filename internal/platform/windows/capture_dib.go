@@ -24,6 +24,8 @@ type DIBCapture struct {
 	mu       sync.Mutex
 	closed   bool
 	geometry GeometryVersion
+	width    int
+	height   int
 	mem      DC
 	bitmap   GDIObject
 	previous GDIObject
@@ -67,7 +69,7 @@ func (c *DIBCapture) capture(rect PixelRect, version GeometryVersion) (img *Capt
 	defer func() { err = errors.Join(err, c.gdi.ReleaseDC(screen)) }()
 
 	w, h := rect.Dx(), rect.Dy()
-	if c.geometry != version || len(c.pixels) != w*h*4 {
+	if c.geometry != version || c.width != w || c.height != h || len(c.pixels) != w*h*4 {
 		if err := c.releaseDestination(); err != nil {
 			return nil, meta, err
 		}
@@ -84,6 +86,7 @@ func (c *DIBCapture) capture(rect PixelRect, version GeometryVersion) (img *Capt
 			return nil, meta, fmt.Errorf("select DIB section: %w", err)
 		}
 		c.geometry = version
+		c.width, c.height = w, h
 	}
 	if err := c.gdi.BitBlt(c.mem, 0, 0, w, h, screen, rect.Min.X, rect.Min.Y); err != nil {
 		return nil, meta, fmt.Errorf("bitblt %d×%d from %v: %w", w, h, rect.Min, err)
@@ -104,6 +107,7 @@ func (c *DIBCapture) Close() error {
 
 func (c *DIBCapture) releaseDestination() error {
 	c.geometry = 0
+	c.width, c.height = 0, 0
 	c.pixels = nil
 	var restoreErr, dcErr, bitmapErr error
 	if c.previous != 0 {
