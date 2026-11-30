@@ -173,7 +173,7 @@ Windows 打包统一使用 `go run ./tools/mygobuild -platform windows/amd64`，
 
 日志时间戳使用微秒级格式（`log.LstdFlags|log.Lmicroseconds`），便于与行内毫秒耗时对照。遍历与保存新增的计时字段都只用于观测，不改变导航、阈值或等待时长：
 
-- `youkai: collect: item ...`：每件被接纳或跳过的物品一行。`visit_index` 为访问序号，`seq` 为内核接纳序号（跳过件为 0，可与 `item N recognized` 日志对照）；`acquire_ms` 为等待处理槽（`Acquire`，反映 OCR 背压）；`ready_ms` 为点击前的平台就绪复查（`Observe`，含窗口枚举）；`pre_click_ms` 为点击前稳定等待，其中 `select_wait_ms` 是选中框恢复等待（包含在 `pre_click_ms` 内）；`click_ms` 为点击派发（含平台派发前复查与按住时长）；`click_detail_ms` 为点击到详情稳定（`awaitDetail`）；`reference_ms` 为参照往返（不含接纳）；`retries` 为无效点击重试次数；`project_ms` 为接纳前的投影（裁剪识别行）；`admit_ms` 为接纳交付（`slot.Admit`，含证据与检查点持久化）；`total_ms` 为本件总耗时。
+- `youkai: collect: item ...`：每件被接纳或跳过的物品一行。`visit_index` 为访问序号，`seq` 为内核接纳序号（跳过件为 0，可与 `item N recognized` 日志对照）；`acquire_ms` 为等待处理槽（`Acquire`，反映证据持久化和识别的背压）；`ready_ms` 为点击前的平台就绪复查（`Observe`，含窗口枚举）；`pre_click_ms` 为点击前稳定等待，其中 `select_wait_ms` 是选中框恢复等待（包含在 `pre_click_ms` 内）；`click_ms` 为点击派发（含平台派发前复查与按住时长）；`click_detail_ms` 为点击到详情稳定（`awaitDetail`）；`reference_ms` 为参照往返（不含接纳）；`retries` 为无效点击重试次数；`project_ms` 为接纳前的投影（裁剪识别行）；`admit_ms` 为接纳交付（`slot.Admit`，同步模式含证据写入与到期的检查点保存）；`total_ms` 为本件总耗时。
 - `youkai: collect: scroll ...`：每次滚动的 `drag_ms`（拖动派发）与 `settle_ms`（等待停稳），行尾追加本次等待的判定余量与时序事实（见下）。每次拖动尝试另有一行 `youkai: collect: scroll ... attempt=<n> before_frame=<id> after_frame=<id> outcome=... unmoved=...`，汇总行给出 `attempts`；汇总行的 `before_frame` 是最后一次尝试的基准帧，`after_frame` 是该次尝试的结果帧。只有整段等待只观察到列表未动时才会重拖，且重拖使用新的最新帧基准。成功（`outcome=displaced`）的滚动同样落盘帧时间序列（见下），并用 `basis` 标明接受依据。
 - `youkai: collect: position N: top fling ...`、`top confirmation attempt ...`、`bottom confirmation attempt ...`：回顶与到底确认各自的等待结果，行尾追加同一组判定余量。
 - 判定余量字段：`err0` 为零位移误差；`stationary_margin` 为 `ScrollStationaryMax − err0`；`best_err` 为最佳位移误差；`displaced_margin` 为 `ScrollDisplacedMax − best_err`；`rival_gap` 为最佳与次优整行候选误差之差；`settle_err0` 为候选相对停稳确认的零位移误差。阶段 2 判定（`ScrollEvidenceMatcher`）另追加 `ncc0`（零位移归一化相关）、`stationary_ncc_margin`（`ncc0 − ScrollStationaryNCC`）、`best_ncc=<±行:分数>` 与 `ncc_gap`（最佳整行候选对次优的归一化相关差距）、`settle_ncc0`（停稳确认的零位移归一化相关）、`basis`（`selection+feature` 差距达标直接接受；`selection+feature+scrollbar` 差距不足、由滑块方向与幅度独立佐证接受；`feature+scrollbar` 无选中框时的特征+滑块路径；其他判决为 `none`）。正余量表示在阈值内；`none` 表示匹配器未测量该数值（例如 Stationary 判决不搜索位移，或停稳由相同帧内容而非匹配器证明）。这些数值只用于观测与阈值标定，不参与判定（`basis` 只标注已作出的判定）。
@@ -311,7 +311,7 @@ Mac 上的 Windows 交叉编译检查只用于尽早发现编译与平台隔离�
 pwsh -File scripts/windows-build-portable.ps1 -Resources <已核资源目录> -Output <新便携目录>
 ```
 
-从当前主线构建的 Windows 安装版默认扫描游戏内「驱动仓库」，并与本地 QA 便携版从同一源码编入 [5/6 徽标权重](specs/t3-ocr-runtime-model-samples.md#驱动仓库-56-徽标权重)。七项优化随正常启动生效，包括同帧匹配复用、点击前快速确认、详情采样节拍、滚动复用、按件批量保存证据、扫描期间读取已保存快照，以及收尾后从磁盘重读。用户在游戏内手动打开仓库页面后开始扫描。
+从当前主线构建的 Windows 安装版默认扫描游戏内「驱动仓库」，并与本地 QA 便携版从同一源码编入 [5/6 徽标权重](specs/t3-ocr-runtime-model-samples.md#驱动仓库-56-徽标权重)。同帧匹配复用、点击前快速确认、详情采样节拍、滚动复用、按件批量保存证据、扫描期间读取已保存快照、收尾后从磁盘重读，以及[有序接纳持久化](specs/scanner-architecture.md#保存校对与导出)随正常启动生效。用户在游戏内手动打开仓库页面后开始扫描。
 
 本地 QA 包使用独立应用数据根。运行 `Start-Youkai.cmd` 可清除继承的开发覆盖值，`Start-Youkai.cmd --self-test` 可验证模型、有效配置和 OCR 资源。脚本支持用 `-GlyphModel` 和 `-ExpectedGlyphSHA256` 在本机做 overlay 实验；通过正式自检需要仓库固定的参数。对外安装文件应使用 Package 或 Release 工作流。
 

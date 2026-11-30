@@ -19,6 +19,7 @@ import (
 	"github.com/LoTwT/youkai/internal/platform/platformfake"
 	"github.com/LoTwT/youkai/internal/record"
 	"github.com/LoTwT/youkai/internal/scan"
+	"github.com/LoTwT/youkai/internal/storageconfig"
 )
 
 // slowPace keeps a session open for the whole test; every test that uses
@@ -1126,6 +1127,16 @@ func TestUpdateInstallingBlocksStarts(t *testing.T) {
 // the evidence that survived — unprocessed, because the stop terminated
 // its recognition before a result existed.
 func TestEvidenceFailureAtAdmissionCutsScanKeepsItem(t *testing.T) {
+	t.Run("synchronous", func(t *testing.T) {
+		testEvidenceFailureAtAdmission(t, storageconfig.Config{})
+	})
+	t.Run("pipelined", func(t *testing.T) {
+		testEvidenceFailureAtAdmission(t, storageconfig.WindowsSettings())
+	})
+}
+
+func testEvidenceFailureAtAdmission(t *testing.T, storage storageconfig.Config) {
+	t.Helper()
 	paths := newTestPaths(t)
 	// One admitted observation, then the controller holds the session
 	// open: the evidence failure of that one admission lands squarely in
@@ -1134,6 +1145,7 @@ func TestEvidenceFailureAtAdmissionCutsScanKeepsItem(t *testing.T) {
 	store := newFlakyStore(t, paths.Data)
 	store.failEvidence = func(call int) bool { return call == 1 }
 	svc := newServiceWithStore(t, paths, store, staticSource{spec: specOf(gate)}, func() (Recognizer, error) { return newFakeRecognizer(), nil })
+	svc.cfg.Storage = storage
 
 	if _, err := svc.Start(StartRequest{ID: "r1"}); err != nil {
 		t.Fatalf("start: %v", err)
