@@ -25,9 +25,8 @@ import (
 //   - Every Frame and every Dispatch re-run ObserveTarget first: the
 //     existing InputPrecheck does not re-measure geometry, and a moved
 //     window would otherwise be clicked at stale coordinates.
-//   - There is no capture stream: each Frame is a fresh GDI capture of
-//     the client rect, so After is honored by construction (the capture
-//     happens now) and there is no idle/reuse state to report.
+//   - Each full Frame captures the client rect with GDI. The optional
+//     regional methods use desktop duplication with a synchronous fallback.
 //   - The stop hotkey's RegisterHotKey binds to the registering thread,
 //     so registration and the message loop live on one locked thread
 //     behind the StartLoop seam; the windows-only host wires the real
@@ -39,6 +38,9 @@ type WinNatives struct {
 	FG    windows.ForegroundAPI
 	GDI   windows.GDI
 	Send  windows.Sender
+	// Optional factories for session-owned regional capture resources.
+	NewRegionDIBCapture     func() *windows.DIBCapture
+	NewDesktopRegionCapture func() windows.DesktopRegionCapture
 	// Integrity reads mandatory integrity levels (D-1). Required.
 	Integrity windows.IntegrityAPI
 	// Fullscreen reports the shell's exclusive-fullscreen state. Required.
@@ -352,6 +354,12 @@ func (a *WinAdapter) Open(ctx context.Context, cfg SessionConfig) (Session, erro
 	s.frameSeq++
 	s.imageW = capture.Image.Width
 	s.imageH = capture.Image.Height
+	if a.natives.NewRegionDIBCapture != nil {
+		s.regionDIB = a.natives.NewRegionDIBCapture()
+	}
+	if a.natives.NewDesktopRegionCapture != nil {
+		s.desktopRegions = a.natives.NewDesktopRegionCapture()
+	}
 
 	actor := windows.NewInputActor(a.natives.Send, s.precheck)
 	actor.SetSleep(a.sleep)
@@ -439,6 +447,9 @@ type winSession struct {
 	loop       WinHotkeyLoop
 	targetInfo TargetInfo
 
+	regionDIB      *windows.DIBCapture
+	desktopRegions windows.DesktopRegionCapture
+
 	mu           sync.Mutex
 	closed       bool
 	report       *CloseReport
@@ -463,8 +474,10 @@ type winSession struct {
 }
 
 var (
-	_ Session   = (*winSession)(nil)
-	_ Activator = (*winSession)(nil)
+	_ Session            = (*winSession)(nil)
+	_ Activator          = (*winSession)(nil)
+	_ RegionFramer       = (*winSession)(nil)
+	_ SparseRegionFramer = (*winSession)(nil)
 )
 
 // ClientAreaReporter implements the optional measured-client-area
@@ -784,34 +797,39 @@ func (s *winSession) isClosed() bool {
 	return s.closed
 }
 
-// Frame implements Session: a fresh GDI capture of the re-measured
-// client region. There is no stream, so every frame is fresh by
-// construction — Reused is always false — and an After in the future
-// simply delays the capture until then.
-func (s *winSession) Frame(ctx context.Context, req FrameRequest) (Frame, error) {
+func (s *winSession) captureGeometry(ctx context.Context, req FrameRequest) (windows.ClientGeometry, error) {
+	var empty windows.ClientGeometry
 	if err := ctx.Err(); err != nil {
-		return Frame{}, err
+		return empty, err
 	}
 	if s.isClosed() {
-		return Frame{}, &Fault{Code: CodeCaptureStopped, Class: ClassBroken,
+		return empty, &Fault{Code: CodeCaptureStopped, Class: ClassBroken,
 			Message: "the session is closed", At: s.adapter.now()}
 	}
 	if d := time.Until(req.After); d > 0 {
 		select {
 		case <-ctx.Done():
-			return Frame{}, ctx.Err()
+			return empty, ctx.Err()
 		case <-time.After(d):
 		}
 	}
 	o := s.observe()
 	if f := o.blockingFault(); f != nil {
-		return Frame{}, f
+		return empty, f
 	}
 	if s.baselineLocked() && o.obs.GeometryChanged {
-		return Frame{}, &Fault{Code: CodeGeometryChanged, Class: ClassBroken,
+		return empty, &Fault{Code: CodeGeometryChanged, Class: ClassBroken,
 			Message: "the client geometry changed after the baseline; the frame cannot be captured under the old coordinates", At: s.adapter.now()}
 	}
-	geo := o.obs.Geometry
+	return o.obs.Geometry, nil
+}
+
+// Frame takes a fresh GDI capture of the re-measured client region.
+func (s *winSession) Frame(ctx context.Context, req FrameRequest) (Frame, error) {
+	geo, err := s.captureGeometry(ctx, req)
+	if err != nil {
+		return Frame{}, err
+	}
 	s.mu.Lock()
 	s.frameSeq++
 	seq := s.frameSeq
@@ -839,6 +857,94 @@ func (s *winSession) Frame(ctx context.Context, req FrameRequest) (Frame, error)
 		ArrivedAt:             capture.CompletedAt,
 		NativeCaptureDuration: capture.CompletedAt.Sub(capture.RequestedAt),
 	}, nil
+}
+
+func (s *winSession) FrameRegion(ctx context.Context, req FrameRequest, region image.Rectangle) (Frame, error) {
+	return s.FrameRegions(ctx, req, []image.Rectangle{region})
+}
+
+func (s *winSession) FrameRegions(ctx context.Context, req FrameRequest, regions []image.Rectangle) (Frame, error) {
+	geo, err := s.captureGeometry(ctx, req)
+	if err != nil {
+		return Frame{}, err
+	}
+	client := image.Rect(0, 0, geo.Client.Dx(), geo.Client.Dy())
+	var bounds image.Rectangle
+	for _, r := range regions {
+		if r.Empty() || !r.In(client) {
+			return Frame{}, &Fault{Code: CodeGeometryInvalid, Class: ClassBroken,
+				Message: "capture region is empty or extends outside the client", At: s.adapter.now()}
+		}
+		bounds = bounds.Union(r)
+	}
+	if bounds.Empty() {
+		return Frame{}, &Fault{Code: CodeGeometryInvalid, Class: ClassBroken,
+			Message: "regional capture requires at least one region", At: s.adapter.now()}
+	}
+	origin := geo.Client.Min
+	toScreen := func(r image.Rectangle) windows.PixelRect {
+		return windows.PixelRect{
+			Min: windows.PixelPoint{X: origin.X + r.Min.X, Y: origin.Y + r.Min.Y},
+			Max: windows.PixelPoint{X: origin.X + r.Max.X, Y: origin.Y + r.Max.Y},
+		}
+	}
+	geo.Client = toScreen(bounds)
+	f := Frame{Geometry: GeometryVersion(geo.Version), Content: client}
+	var pixels *windows.CapturedImage
+	if s.desktopRegions != nil {
+		tiles := make([]windows.PixelRect, len(regions))
+		for i, r := range regions {
+			tiles[i] = toScreen(r)
+		}
+		result, err := s.desktopRegions.CaptureRegions(ctx, geo, tiles, req.After)
+		f.NativeCaptureDuration = result.Meta.CompletedAt.Sub(result.Meta.RequestedAt)
+		switch {
+		case err == nil:
+			pixels = result.Image
+			f.ArrivedAt = result.Meta.CompletedAt
+			f.CaptureBackend = "dxgi"
+			if len(regions) > 1 {
+				f.Coverage = &FrameCoverage{Regions: append([]image.Rectangle(nil), regions...)}
+			}
+		case ctx.Err() != nil:
+			return Frame{}, ctx.Err()
+		case errors.Is(err, windows.ErrDesktopFrameIdle), errors.Is(err, windows.ErrDesktopUnavailable):
+			f.CaptureFallback = true
+		default:
+			return Frame{}, mapWinFault(windows.NewFault(windows.CodeCaptureFailed, "DXGI regional capture failed", err,
+				windows.PhaseCapture, s.adapter.now(), geo.Version))
+		}
+	}
+	if pixels == nil {
+		var capture windows.ImageObservation
+		var fault *windows.PlatformFault
+		if s.regionDIB != nil {
+			capture, fault = s.regionDIB.CaptureFrame(geo, "")
+			f.CaptureBackend = "gdi-dib"
+		} else {
+			capture, fault = windows.CaptureFrame(s.adapter.natives.GDI, geo, "")
+			f.CaptureBackend = "gdi"
+		}
+		if fault != nil {
+			return Frame{}, mapWinFault(fault)
+		}
+		pixels = capture.Image
+		f.ArrivedAt = capture.CompletedAt
+		f.NativeCaptureDuration += capture.CompletedAt.Sub(capture.RequestedAt)
+	}
+	if err := ctx.Err(); err != nil {
+		return Frame{}, err
+	}
+	f.Image = &image.RGBA{Pix: pixels.Pixels, Stride: pixels.Stride, Rect: bounds}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return Frame{}, &Fault{Code: CodeCaptureStopped, Class: ClassBroken,
+			Message: "the session is closed", At: s.adapter.now()}
+	}
+	s.frameSeq++
+	f.ID = s.frameSeq
+	return f, nil
 }
 
 // Dispatch implements Session: observe (re-measure), precheck, gate,
@@ -1083,10 +1189,8 @@ func faultMessage(err error) string {
 }
 
 // Close implements Session: close the actor's permission, stop the
-// watcher, release the actor's own presses, and stop the hotkey loop (which
-// unregisters on the thread that registered). There is no capture
-// stream and SendInput is synchronous, so there is no drain to wait for
-// and no dwell to sleep.
+// watcher, release the actor's own presses, stop the hotkey loop and close
+// the regional capture resources. SendInput is synchronous.
 func (s *winSession) Close() CloseReport {
 	s.mu.Lock()
 	if s.closed {
@@ -1108,12 +1212,18 @@ func (s *winSession) Close() CloseReport {
 	}
 	releases := s.actor.ReleaseHeld()
 	hotkeyErr := s.loop.Stop()
+	var captureErr error
+	if s.desktopRegions != nil {
+		captureErr = s.desktopRegions.Close()
+	}
+	if s.regionDIB != nil {
+		captureErr = errors.Join(captureErr, s.regionDIB.Close())
+	}
 
 	rep := CloseReport{
-		// Windows has no capture stream; nothing was ever left running.
-		CaptureStopped: true,
+		CaptureStopped: captureErr == nil,
 		Drained:        true,
-		Released:       true,
+		Released:       captureErr == nil,
 		HotkeyErr:      hotkeyErr,
 	}
 	for _, r := range releases {
@@ -1124,6 +1234,9 @@ func (s *winSession) Close() CloseReport {
 		})
 	}
 	var errs []error
+	if captureErr != nil {
+		errs = append(errs, fmt.Errorf("close regional capture: %w", captureErr))
+	}
 	if hotkeyErr != nil {
 		errs = append(errs, fmt.Errorf("stop hotkey loop: %w", hotkeyErr))
 	}

@@ -229,7 +229,8 @@ type FrameRequest struct {
 	After time.Time
 }
 
-// Frame is one complete frame of the capture target.
+// Frame is one observation of the capture target. Session.Frame supplies the
+// complete image. The optional regional methods can return a crop or sparse pixels.
 type Frame struct {
 	// ID is session-monotonic; frames of different sessions never share
 	// the numbering.
@@ -239,17 +240,24 @@ type Frame struct {
 	// Image is the frame in Go-owned RGBA; nothing aliases it after the
 	// return, so the caller may crop and hold it as evidence.
 	Image *image.RGBA
-	// Content is the valid video content region inside Image, in image
+	// Content is the valid video content region of the capture target, in image
 	// pixels: stream padding (capture 留边, right-side black bars) lies
 	// outside it. Input coordinates derive from Image pixels and must
-	// stay inside Content.
+	// stay inside Content. Pixel reads must also pass CoversRegion.
 	Content image.Rectangle
 	// ArrivedAt is when the frame reached the platform: the callback
 	// time on macOS, the capture completion on Windows. It is local
 	// machine time, never game time.
 	ArrivedAt time.Time
-	// NativeCaptureDuration reports the Windows GDI capture interval when available.
+	// NativeCaptureDuration reports time spent in the Windows capture backends.
 	NativeCaptureDuration time.Duration
+	// Coverage describes the available pixels of a sparse frame. When nil,
+	// all of Image.Bounds() is available.
+	Coverage *FrameCoverage
+	// CaptureBackend identifies the native backend for regional frames.
+	CaptureBackend string
+	// CaptureFallback reports that a DXGI attempt fell back to a GDI capture.
+	CaptureFallback bool
 	// DisplayTime is the system frame time on macOS (WindowServer time,
 	// converted to comparable monotonic time); nil on Windows and on
 	// frames without the attachment. It says when the system showed the
@@ -259,6 +267,28 @@ type Frame struct {
 	// idle observation: the content is unchanged since this frame and
 	// therefore still current.
 	Reused bool
+}
+
+// FrameCoverage lists the captured rectangles in client-relative pixels.
+type FrameCoverage struct {
+	Regions []image.Rectangle
+}
+
+// CoversRegion reports whether region is available. Sparse requests are
+// checked against an individual tile so a read cannot span a gap.
+func (f Frame) CoversRegion(region image.Rectangle) bool {
+	if f.Image == nil || !region.In(f.Image.Bounds()) {
+		return false
+	}
+	if f.Coverage == nil || region.Empty() {
+		return true
+	}
+	for _, tile := range f.Coverage.Regions {
+		if region.In(tile) {
+			return true
+		}
+	}
+	return false
 }
 
 // InputKind is the kind of one bounded input operation. Drag stays the
@@ -437,8 +467,7 @@ type CloseReport struct {
 	// Releases accounts every stop-time release attempt of the
 	// platform's own presses.
 	Releases []ReleaseOutcome
-	// CaptureStopped: the native capture stop completed (macOS; Windows
-	// has no stream and reports true).
+	// CaptureStopped reports whether the native stream or regional capture closed.
 	CaptureStopped bool
 	// Drained: the frame queue drained after the stop.
 	Drained bool

@@ -324,6 +324,32 @@ type winGDIAPI struct{}
 // error instead of a bare boolean so cleanup failures surface.
 func RealGDI() GDI { return winGDIAPI{} }
 
+func RealDIBGDI() DIBGDI { return winGDIAPI{} }
+
+func (winGDIAPI) CreateDIBSection(dc DC, w, h int) (GDIObject, []byte, error) {
+	var bi bitmapInfoHeader
+	bi.biSize = uint32(unsafe.Sizeof(bi))
+	bi.biWidth = int32(w)
+	bi.biHeight = int32(-h)
+	bi.biPlanes = 1
+	bi.biBitCount = 32
+	var bits unsafe.Pointer
+	ret, _, err := procCreateDIBSection.Call(uintptr(dc), uintptr(unsafe.Pointer(&bi)),
+		dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if ret == 0 || bits == nil {
+		return GDIObject(ret), nil, fmt.Errorf("CreateDIBSection(%d×%d): %w", w, h, callErrno(err))
+	}
+	return GDIObject(ret), unsafe.Slice((*byte)(bits), w*h*4), nil
+}
+
+func (winGDIAPI) Flush() error {
+	ret, _, err := procGDIFlush.Call()
+	if ret == 0 {
+		return fmt.Errorf("GdiFlush: %w", callErrno(err))
+	}
+	return nil
+}
+
 func (winGDIAPI) GetScreenDC() (DC, error) {
 	ret, _, err := procGetDC.Call(0)
 	if ret == 0 {
