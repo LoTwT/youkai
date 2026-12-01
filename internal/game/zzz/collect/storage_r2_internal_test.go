@@ -365,21 +365,22 @@ func TestStorageReplacementRetainsNewRowBadge(t *testing.T) {
 	}
 	original := m.Match(candidate).List.Positions[27]
 	if !original.known() || original.Position != 5 {
-		t.Fatalf("fixture did not establish absolute row 4 col 0 badge 5: %+v", original)
+		t.Fatalf("fixture did not read absolute row 4 col 0 badge 5: %+v", original)
 	}
+	corroborating := storageSelectedPatternFrame(l, 3, 1, -1, 306, 329)
 	for _, badge := range []int{5, 2} {
 		name := "same badge"
 		if badge != 5 {
 			name = "known badge conflict"
 		}
 		t.Run(name, func(t *testing.T) {
-			replacement := storageSelectedPatternFrame(l, 3, 2, -1, 312, 335)
-			confirm1 := storageSelectedPatternFrame(l, 4, 2, -1, 312, 335)
-			confirm2 := storageSelectedPatternFrame(l, 5, 2, -1, 312, 335)
+			replacement := storageSelectedPatternFrame(l, 4, 2, -1, 312, 335)
+			confirm1 := storageSelectedPatternFrame(l, 5, 2, -1, 312, 335)
+			confirm2 := storageSelectedPatternFrame(l, 6, 2, -1, 312, 335)
 			for _, f := range []platform.Frame{replacement, confirm1, confirm2} {
 				paintStorageBadge(l, f, 18, badge)
 			}
-			out, viewport := storageWaitAndCommit(t, l, m, before, candidate, replacement, confirm1, confirm2)
+			out, viewport := storageWaitAndCommit(t, l, m, before, candidate, corroborating, replacement, confirm1, confirm2)
 			if badge == 5 {
 				if !out.settled || viewport != 1 {
 					t.Fatalf("same-badge replacement did not commit: settled=%t viewport=%d", out.settled, viewport)
@@ -388,6 +389,9 @@ func TestStorageReplacementRetainsNewRowBadge(t *testing.T) {
 			}
 			if out.settled || viewport != 0 {
 				t.Fatalf("replacement overwrote absolute row 4 badge 5 with 2 and committed frame %d to viewport %d", out.after.ID, viewport)
+			}
+			if !out.match.SelectionConflict {
+				t.Fatalf("corroborated badge contradiction did not invalidate the action: %s", out.match.Evidence)
 			}
 		})
 	}
@@ -406,19 +410,20 @@ func TestStorageKnownBadgeSurvivesMissingAndReread(t *testing.T) {
 	if got := m.MatchScroll(before, candidate); !got.Displaced || got.Rows != 1 {
 		t.Fatalf("invalid one-row candidate: %s", got.Evidence)
 	}
+	corroborating := storageSelectedPatternFrame(l, 3, 1, -1, 306, 329)
 	for _, badge := range []int{5, 2} {
 		name := "same readable badge"
 		if badge != 5 {
 			name = "conflicting readable badge"
 		}
 		t.Run(name, func(t *testing.T) {
-			replacement := storageSelectedPatternFrame(l, 3, 2, -1, 312, 335)
+			replacement := storageSelectedPatternFrame(l, 4, 2, -1, 312, 335)
 			clearStorageBadge(l, replacement, 18)
-			confirm1 := storageSelectedPatternFrame(l, 4, 2, -1, 312, 335)
-			confirm2 := storageSelectedPatternFrame(l, 5, 2, -1, 312, 335)
+			confirm1 := storageSelectedPatternFrame(l, 5, 2, -1, 312, 335)
+			confirm2 := storageSelectedPatternFrame(l, 6, 2, -1, 312, 335)
 			paintStorageBadge(l, confirm1, 18, badge)
 			paintStorageBadge(l, confirm2, 18, badge)
-			out, viewport := storageWaitAndCommit(t, l, m, before, candidate, replacement, confirm1, confirm2)
+			out, viewport := storageWaitAndCommit(t, l, m, before, candidate, corroborating, replacement, confirm1, confirm2)
 			if badge == 5 {
 				if !out.settled || viewport != 1 {
 					t.Fatalf("same badge after an unreadable frame did not commit: settled=%t viewport=%d", out.settled, viewport)
@@ -427,6 +432,9 @@ func TestStorageKnownBadgeSurvivesMissingAndReread(t *testing.T) {
 			}
 			if out.settled || viewport != 0 {
 				t.Fatalf("conflicting badge after an unreadable frame committed frame %d to viewport %d", out.after.ID, viewport)
+			}
+			if !out.match.SelectionConflict {
+				t.Fatalf("unreadable frame erased the corroborated badge: %s", out.match.Evidence)
 			}
 		})
 	}
@@ -671,4 +679,116 @@ func TestStorageIncompleteMotionFrameCannotEstablishNewBadges(t *testing.T) {
 		t.Fatalf("expected corrected and settled three-row move: settled=%v viewport=%d committed=%d evidence=%s",
 			out.settled, viewport, out.after.ID, out.match.Evidence)
 	}
+}
+
+func TestScrollTransientNewBadgeDoesNotPoisonThreeRowSettlement(t *testing.T) {
+	l := StorageLayout()
+	m := NewScrollEvidenceMatcher(NewPixelMatcher(l, StorageCalibration()))
+	before := storageSelectedPatternFrame(l, 11940, 0, 35, 614, 636)
+	transition := storageSelectedPatternFrame(l, 11950, 3, -1, 0, 0)
+	makeFrame := func(id uint64, badge int) platform.Frame {
+		f := storageSelectedPatternFrame(l, id, 3, 8, 630, 652)
+		paintStorageBadge(l, f, 29, badge)
+		return f
+	}
+	motion := makeFrame(11990, 2)
+	corrected := makeFrame(11991, 3)
+	if got := m.MatchScroll(before, transition); !got.Undecided || got.SelectionConflict {
+		t.Fatalf("transition must be undecided: %s", got.Evidence)
+	}
+	for _, f := range []platform.Frame{motion, corrected} {
+		got := m.MatchScroll(before, f)
+		if !got.Displaced || got.Rows != 3 || len(got.Matches) != 9 {
+			t.Fatalf("frame %d must prove +3 rows with nine overlaps: %s", f.ID, got.Evidence)
+		}
+		for i, badge := range m.Match(f).List.Positions {
+			if !badge.known() {
+				t.Fatalf("frame %d must have a readable badge at slot %d: %+v", f.ID, i, badge)
+			}
+		}
+	}
+	if ok, why := m.zeroDisplacementProven(motion, corrected); !ok {
+		t.Fatalf("the stationary correction control must independently prove stillness: %s", why)
+	}
+	for _, name := range []string{"undecided correction", "stationary correction", "reused motion frame", "pre-scroll conflict", "corroborated conflict"} {
+		t.Run(name, func(t *testing.T) {
+			frames := []platform.Frame{transition, motion, corrected, makeFrame(11992, 3)}
+			switch name {
+			case "reused motion frame":
+				reused := motion
+				reused.Reused = true
+				frames = []platform.Frame{transition, motion, reused, corrected, frames[3]}
+			case "pre-scroll conflict":
+				conflict := makeFrame(11992, 3)
+				paintStorageBadge(l, conflict, 0, 2)
+				frames[3] = conflict
+			case "corroborated conflict":
+				frames = append(frames, makeFrame(11993, 2))
+			}
+			frames = append(frames, makeFrame(11994, 3), makeFrame(11995, 3))
+			run := storageSettleRun(l, m, before, frames...)
+			if name == "undecided correction" {
+				// The captured pair was undecided despite both frames proving
+				// the same displacement from the action start.
+				run.inv.Matcher = scrollUndecidedCorrectionMatcher{m, motion.ID, corrected.ID}
+			}
+			out, err := run.awaitScroll(context.Background(), before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "pre-scroll conflict" || name == "corroborated conflict" {
+				if out.settled || out.hasCandidate || !out.match.SelectionConflict {
+					t.Fatalf("contradiction did not invalidate the scroll: %+v", out.match)
+				}
+				return
+			}
+			if !out.settled || out.after.ID != corrected.ID || out.settleFrameID != 11994 ||
+				out.match.Rows != 3 || out.afterMatch.List.Positions[29] != (PositionVerdict{Position: 3}) {
+				t.Fatalf("want corrected frame %d settled by 11994, got frame %d confirmation %d: %s",
+					corrected.ID, out.after.ID, out.settleFrameID, out.match.Evidence)
+			}
+			if err := run.applyTransition(before, out.after, m.Match(before), out.afterMatch, out.match); err != nil {
+				t.Fatal(err)
+			}
+			if run.viewport != 1 || run.ledger.visible()[29].Position != 3 {
+				t.Fatalf("wrong ledger after settlement: viewport=%d badge=%d", run.viewport, run.ledger.visible()[29].Position)
+			}
+		})
+	}
+	t.Run("incomplete correction bars stale candidate", func(t *testing.T) {
+		partial := makeFrame(11991, 3)
+		clearStorageBadge(l, partial, 0)
+		missing1, missing2 := makeFrame(11992, 3), makeFrame(11993, 3)
+		for _, f := range []platform.Frame{missing1, missing2} {
+			clearStorageBadge(l, f, 0)
+			clearStorageBadge(l, f, 29)
+		}
+		if got := m.MatchScroll(before, partial); !got.Undecided || got.SelectionConflict {
+			t.Fatalf("missing overlap badge must prevent a new candidate: %s", got.Evidence)
+		}
+		run := storageSettleRun(l, m, before, motion, partial, missing1, missing2)
+		out, err := run.awaitScroll(context.Background(), before)
+		if err != nil || !out.unsettled || out.match.SelectionConflict {
+			t.Fatalf("incomplete correction must leave the scroll unsettled: settled=%t conflict=%t err=%v", out.settled, out.match.SelectionConflict, err)
+		}
+	})
+}
+
+type scrollUndecidedCorrectionMatcher struct {
+	*ScrollEvidenceMatcher
+	from, to uint64
+}
+
+func (m scrollUndecidedCorrectionMatcher) MatchScroll(before, after platform.Frame) ScrollMatch {
+	if before.ID == m.from && after.ID == m.to {
+		return ScrollMatch{Undecided: true}
+	}
+	return m.ScrollEvidenceMatcher.MatchScroll(before, after)
+}
+
+func (m scrollUndecidedCorrectionMatcher) zeroDisplacementProven(before, after platform.Frame) (bool, string) {
+	if before.ID == m.from && after.ID == m.to {
+		return false, "scripted undecided candidate-relative comparison"
+	}
+	return m.ScrollEvidenceMatcher.zeroDisplacementProven(before, after)
 }
