@@ -12,6 +12,7 @@ type Config struct {
 	SavedSnapshot     bool `json:"savedSnapshot"`
 	DeferWrapRead     bool `json:"deferWrapRead"`
 	ReuseScrollPages  bool `json:"reuseScrollPages"`
+	FastScroll        bool `json:"fastScroll"`
 }
 
 // WindowsDefault reports when the normal Windows entry selects the
@@ -31,6 +32,7 @@ func WindowsSettings() Config {
 		SavedSnapshot:     true,
 		DeferWrapRead:     true,
 		ReuseScrollPages:  true,
+		FastScroll:        true,
 	}
 }
 
@@ -53,5 +55,6 @@ func FromEnv(getenv func(string) string) Config {
 		SavedSnapshot:     getenv("YOUKAI_ACTIVE_CHECKPOINT_SNAPSHOT") == "1",
 		DeferWrapRead:     getenv("YOUKAI_DEFER_WRAP_LIVE_READ") == "1",
 		ReuseScrollPages:  getenv("YOUKAI_STORAGE_REUSE_SCROLL_PAGES") == "1",
+		FastScroll:        getenv("YOUKAI_STORAGE_FAST_SCROLL") == "1",
 	}
 }

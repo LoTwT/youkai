@@ -13,6 +13,7 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 	env := envOf(map[string]string{
 		"YOUKAI_STORAGE_MATCH_AB":     "A",
 		"YOUKAI_STORAGE_FAST_BADGES":  "1",
+		"YOUKAI_STORAGE_FAST_SCROLL":  "0",
 		"YOUKAI_DEFER_WRAP_LIVE_READ": "0",
 	})
 	line, err := verifyWindowsStorageSelfTest(env)
@@ -37,6 +38,7 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 		SavedSnapshot:     true,
 		DeferWrapRead:     true,
 		ReuseScrollPages:  true,
+		FastScroll:        true,
 	}
 	if actual.Source != "drive-storage" || actual.Config != want ||
 		len(actual.Model.Version) != 64 || len(actual.Model.SHA256) != 64 {
@@ -68,6 +70,19 @@ func TestDeveloperStorageAdmissionPipelineOverride(t *testing.T) {
 		})
 		if got := storageconfig.ForApp("windows", env).AdmissionPipeline; got != (value == "1") {
 			t.Errorf("developer override %q enabled the pipeline: %t", value, got)
+		}
+	}
+}
+
+func TestDeveloperStorageFastScrollOverride(t *testing.T) {
+	for _, value := range []string{"", "0", "1"} {
+		env := envOf(map[string]string{
+			"YOUKAI_GAME_SOURCE":         "drive-storage",
+			"YOUKAI_STORAGE_FAST_SCROLL": value,
+		})
+		settings := storageconfig.ForApp("windows", env)
+		if settings.FastScroll != (value == "1") || settings.FastBadges {
+			t.Errorf("developer override %q produced settings %+v", value, settings)
 		}
 	}
 }

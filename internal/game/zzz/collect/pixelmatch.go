@@ -22,13 +22,14 @@ type PixelMatcher struct {
 
 	// valid is false when the layout or the threshold set is structurally
 	// unusable; every verdict is then "cannot determine".
-	valid             bool
-	partitionOneBadge bool
-	fastCardBadges    bool
-	fastBeforeClick   bool
-	pacedFastDetail   bool
-	reuseFrameMatch   bool
-	reuseScrollPages  bool
+	valid                bool
+	partitionOneBadge    bool
+	fastCardBadges       bool
+	fastBeforeClick      bool
+	pacedFastDetail      bool
+	reuseFrameMatch      bool
+	reuseScrollPages     bool
+	scrollEvidenceRegion image.Rectangle
 }
 
 // NewPixelMatcher returns a matcher over the given anchors and thresholds.
@@ -41,20 +42,26 @@ func NewPixelMatcher(l Layout, c Calibration) *PixelMatcher {
 func newPixelMatcher(l Layout, c Calibration, settings storageconfig.Config) *PixelMatcher {
 	return &PixelMatcher{
 		L: l, C: c,
-		valid:            l.Validate() == nil && l.FitsContent(l.Content) && c.validate() == nil,
-		fastCardBadges:   settings.FastBadges,
-		fastBeforeClick:  settings.FastBeforeClick,
-		pacedFastDetail:  settings.PacedDetail,
-		reuseFrameMatch:  settings.ReuseFrameMatch,
-		reuseScrollPages: settings.ReuseScrollPages,
+		valid:                l.Validate() == nil && l.FitsContent(l.Content) && c.validate() == nil,
+		fastCardBadges:       settings.FastBadges,
+		fastBeforeClick:      settings.FastBeforeClick,
+		pacedFastDetail:      settings.PacedDetail,
+		reuseFrameMatch:      settings.ReuseFrameMatch,
+		reuseScrollPages:     settings.ReuseScrollPages,
+		scrollEvidenceRegion: storageScrollEvidenceRegion(l, settings.FastScroll),
 	}
 }
 
 // frameFits reports whether the frame is the calibrated display
-// configuration: the image must be exactly the calibrated size and the
-// content region must be exactly equal, not merely contained.
+// configuration and covers the pixels needed by the matcher. A regional
+// storage scroll frame keeps the full client content rectangle.
 func (m *PixelMatcher) frameFits(f platform.Frame) bool {
-	return f.Image != nil && f.Image.Bounds() == image.Rectangle{Max: m.L.Image} && f.Content == m.L.Content
+	if f.Image == nil || f.Content != m.L.Content {
+		return false
+	}
+	bounds := f.Image.Bounds()
+	return (bounds == image.Rectangle{Max: m.L.Image} && f.CoversRegion(bounds)) ||
+		(!m.scrollEvidenceRegion.Empty() && bounds.In(f.Content) && f.CoversRegion(m.scrollEvidenceRegion))
 }
 
 func (m *PixelMatcher) unknown(format string, args ...any) PageMatch {

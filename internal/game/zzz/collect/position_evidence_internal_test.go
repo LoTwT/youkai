@@ -236,8 +236,12 @@ func TestShortBottomStepRestartsConfirmationAfterBottomJitter(t *testing.T) {
 				f.ID = uint64(len(frames) + 1)
 				frames = append(frames, f)
 			}
-			view := &scrollScriptView{frames: frames, blockAfter: true}
+			view := &scrollScriptView{frames: frames}
 			run := newScriptedScrollRun(l, view, m, "", 0, 60*time.Millisecond)
+			// End the wait when the script runs out of frames. Matching the
+			// fixture under the race detector can take longer than its budget.
+			now := time.Now()
+			run.inv.ScrollNow = func() time.Time { return now }
 			run.position = 3
 			run.lastFrame, run.listMatch = before, m.Match(before)
 			run.ledger = newSlotLedger(l.Columns, run.listMatch.List.Occupied, before.ID)

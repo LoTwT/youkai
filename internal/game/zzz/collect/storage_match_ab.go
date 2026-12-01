@@ -226,12 +226,16 @@ func (run *inventoryRun) storageABStage() string {
 }
 
 func (run *inventoryRun) storageABReadFrame(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+	return run.storageABRead(ctx, req, run.view.Frame)
+}
+
+func (run *inventoryRun) storageABRead(ctx context.Context, req platform.FrameRequest, read func(context.Context, platform.FrameRequest) (platform.Frame, error)) (platform.Frame, error) {
 	a := run.abTiming
 	if a == nil {
-		return run.view.Frame(ctx, req)
+		return read(ctx, req)
 	}
 	started := time.Now()
-	f, err := run.view.Frame(ctx, req)
+	f, err := read(ctx, req)
 	a.requestNS = time.Since(started).Nanoseconds()
 	a.requestFrameID = f.ID
 	a.requestArrived = f.ArrivedAt

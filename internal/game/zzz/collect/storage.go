@@ -612,6 +612,7 @@ func (p WindowsStorageProfile) InventoryWithConfig(settings storageconfig.Config
 		Matcher:                NewScrollEvidenceMatcher(pixel),
 		RequirePanelRangeProof: true,
 		ScrollTiming:           &timing,
+		fastStorageScroll:      settings.FastScroll,
 	}
 }
 

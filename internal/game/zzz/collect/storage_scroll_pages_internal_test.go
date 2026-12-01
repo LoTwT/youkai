@@ -1,7 +1,10 @@
 package collect
 
 import (
+	"context"
 	"fmt"
+	"image"
+	"image/draw"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,7 +12,167 @@ import (
 	"time"
 
 	"github.com/LoTwT/youkai/internal/platform"
+	"github.com/LoTwT/youkai/internal/storageconfig"
 )
+
+func TestScrollFastPinsBothAnchors(t *testing.T) {
+	layout := StorageLayout()
+	matcher := NewPixelMatcher(layout, StorageCalibration())
+	before := storageSelectedPatternFrame(layout, 1, 0, -1, 300, 323)
+	candidate := storageSelectedPatternFrame(layout, 2, 1, -1, 306, 329)
+	cache := scrollPageCache{
+		matcher:   matcher,
+		before:    scrollPageSample{frame: before, page: PageMatch{Evidence: "before"}},
+		candidate: scrollPageSample{frame: candidate, page: PageMatch{Evidence: "candidate"}},
+	}
+	for id := uint64(3); id <= 7; id++ {
+		f := candidate
+		f.ID = id
+		cache.match(f)
+	}
+	if cache.match(before).Evidence != "before" || cache.match(candidate).Evidence != "candidate" {
+		t.Fatal("the rotating frame cache evicted a pinned match")
+	}
+}
+
+type scrollFastRegionView struct {
+	*storageReviewFrames
+	calls int
+}
+
+func (v *scrollFastRegionView) FrameRegion(ctx context.Context, req platform.FrameRequest, rect image.Rectangle) (platform.Frame, error) {
+	v.calls++
+	f, err := v.Frame(ctx, req)
+	if err == nil {
+		pixels := image.NewRGBA(rect)
+		draw.Draw(pixels, rect, f.Image, rect.Min, draw.Src)
+		f.Image = pixels
+	}
+	return f, err
+}
+
+func TestScrollFastKeepsMatchAndWaitsForMinimumSpan(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(1920, 1080))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := profile.Layout
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	slow := inv.Matcher.(*ScrollEvidenceMatcher)
+	fast := *slow.PixelMatcher
+	fast.fastCardBadges = true
+	before := storageSelectedPatternFrame(layout, 1, 0, -1, 300, 323)
+	moved := storageSelectedPatternFrame(layout, 2, 1, 27, 306, 329)
+	region := moved
+	region.Image = moved.Image.SubImage(fast.scrollEvidenceRegion).(*image.RGBA)
+	if region.Image.Bounds() == moved.Image.Bounds() {
+		t.Fatal("the scroll capture region covers the entire client")
+	}
+	if !reflect.DeepEqual(slow.Match(moved), fast.Match(region)) ||
+		!reflect.DeepEqual(slow.MatchScroll(before, moved), slow.matchScrollWithPage(before, region, fast.Match)) {
+		t.Fatal("region and fast badge matching changed the scroll classification")
+	}
+	run := storageSettleRun(layout, slow, before)
+	inv.ScrollNow, inv.ScrollTiming = run.inv.ScrollNow, run.inv.ScrollTiming
+	run.inv = inv
+	run.lastFrame, run.listMatch = before, slow.Match(before)
+	var frames []platform.Frame
+	start := time.Now()
+	for i, millis := range []int{0, 20, 40, 74, 75} {
+		f := moved
+		f.ID += uint64(i)
+		f.ArrivedAt = start.Add(time.Duration(millis) * time.Millisecond)
+		frames = append(frames, f)
+	}
+	regional := &scrollFastRegionView{storageReviewFrames: &storageReviewFrames{frames: frames}}
+	regionalRun := *run
+	regionalRun.view = regional
+	out, err := regionalRun.awaitScrollFrames(context.Background(), before, false, slow.reuseScrollPages)
+	if err != nil || !out.settled || out.settleFrameID != 6 || regional.calls != 5 {
+		t.Fatalf("expected to settle on the fifth region frame at 75 ms: err=%v settled=%t frame=%d calls=%d", err, out.settled, out.settleFrameID, regional.calls)
+	}
+	run.view = &storageReviewFrames{frames: frames}
+	out, err = run.awaitScrollFrames(context.Background(), before, false, slow.reuseScrollPages)
+	if err != nil || !out.settled || out.settleFrameID != 4 || out.after.Image.Bounds() != moved.Image.Bounds() {
+		t.Fatalf("expected the full-frame fallback to settle on frame 4: err=%v settled=%t frame=%d", err, out.settled, out.settleFrameID)
+	}
+	if slow.fastCardBadges {
+		t.Fatal("fast scroll altered the shared matcher")
+	}
+}
+
+func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(1920, 1080))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := profile.Layout
+	before := storageSelectedPatternFrame(layout, 1, 0, 27, 842, 865)
+	const offset = 18
+	shifted := image.NewRGBA(layout.Content)
+	draw.Draw(shifted, layout.Content, before.Image, layout.Content.Min, draw.Src)
+	draw.Draw(shifted, layout.ListViewport, before.Image, layout.ListViewport.Min.Add(image.Pt(0, offset)), draw.Src)
+	draw.Draw(shifted, layout.Funnel.At, before.Image, layout.Funnel.At.Min, draw.Src)
+	border := layout.BorderRect(27)
+	draw.Draw(shifted, border, before.Image, border.Min, draw.Src)
+	invalid := image.NewRGBA(layout.Content)
+	draw.Draw(invalid, layout.Content, shifted, layout.Content.Min, draw.Src)
+	draw.Draw(invalid, layout.CardPositionRect(35).Add(image.Pt(0, -offset)), image.Black, image.Point{}, draw.Src)
+	for _, tc := range []struct {
+		name  string
+		first *image.RGBA
+		early bool
+	}{
+		{name: "verified", first: shifted, early: true},
+		{name: "absent", first: before.Image},
+		{name: "unreadable card in last cell", first: invalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+			matcher := inv.Matcher.(*ScrollEvidenceMatcher)
+			start := time.Now()
+			now := start
+			inv.ScrollNow = func() time.Time { return now }
+			frames := make([]platform.Frame, 0, 6)
+			for i, ms := range []int{100, 400, 900, 1199, 1200, 1300} {
+				f := before
+				f.ID = uint64(i + 2)
+				f.ArrivedAt = start.Add(time.Duration(ms) * time.Millisecond)
+				f.Image = image.NewRGBA(layout.Content)
+				source := before.Image
+				if i == 0 {
+					source = tc.first
+				}
+				draw.Draw(f.Image, layout.Content, source, layout.Content.Min, draw.Src)
+				frames = append(frames, f)
+			}
+			view := &bottomConfirmationView{storageReviewFrames: storageReviewFrames{frames: frames}, now: &now}
+			run := &inventoryRun{inv: inv, geo: before.Geometry, view: view, lastFrame: before, listMatch: matcher.Match(before)}
+			run.ledger = run.newStorageLedger(run.listMatch, before.ID)
+			out, err := run.awaitScrollAction(context.Background(), before, true)
+			wantRemaining := 0
+			if tc.early {
+				wantRemaining = 1
+			}
+			if err != nil || !out.stationary || out.bottomReboundVerified != tc.early || len(view.frames) != wantRemaining {
+				t.Fatalf("bottom wait: err=%v rebound verified=%t remaining frames=%d evidence=%s", err, out.bottomReboundVerified, len(view.frames), out.match.Evidence)
+			}
+		})
+	}
+}
+
+type bottomConfirmationView struct {
+	storageReviewFrames
+	now *time.Time
+}
+
+func (v *bottomConfirmationView) Frame(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+	f, err := v.storageReviewFrames.Frame(ctx, req)
+	if err == nil {
+		*v.now = f.ArrivedAt
+	}
+	return f, err
+}
 
 func TestScrollPageReuseRecorded(t *testing.T) {
 	root := os.Getenv("YOUKAI_SCROLL_PAGE_REPLAY")

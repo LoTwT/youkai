@@ -39,6 +39,8 @@ type Inventory struct {
 	// Matcher is the page evidence engine; nil takes Uncalibrated,
 	// whose every verdict is “cannot determine”.
 	Matcher Matcher
+	// fastStorageScroll enables regional scroll matching and early confirmation of a proven bottom rebound.
+	fastStorageScroll bool
 	// RequirePanelRangeProof enables the reset and S effect gates for a
 	// profile with calibrated PanelEvidence.Range. The legacy path can
 	// collect observations with unproven range and partial coverage.
@@ -3981,7 +3983,7 @@ func (run *inventoryRun) scroll(ctx context.Context) (err error) {
 		}
 		settleStart := time.Now()
 		matcher := storagePixelMatcher(run.inv.matcher())
-		out, err := run.awaitScrollFrames(ctx, before, false, matcher != nil && matcher.reuseScrollPages)
+		out, err := run.awaitScrollFrames(ctx, before, false, run.inv.fastStorageScroll || (matcher != nil && matcher.reuseScrollPages))
 		settle += time.Since(settleStart)
 		if err != nil {
 			return err
@@ -4431,8 +4433,22 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 	storageAction := run.inv.storagePage()
 	matchFrame := run.matchFrame
 	matchScroll := run.inv.matcher().MatchScroll
+	readFrame := run.view.Frame
+	var pages *scrollPageCache
+	fastScroll := false
 	if matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher); reusePages && storageAction && !confirmEnd && ok {
-		pages := scrollPageCache{matcher: matcher.PixelMatcher}
+		pages = &scrollPageCache{matcher: matcher.PixelMatcher}
+		region := matcher.scrollEvidenceRegion
+		if capture, ok := run.view.(platform.RegionFramer); run.inv.fastStorageScroll && ok &&
+			matcher.valid && !region.Empty() && region.In(before.Content) {
+			fast := *matcher.PixelMatcher
+			fast.fastCardBadges = true
+			pages.matcher = &fast
+			fastScroll = true
+			readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+				return capture.FrameRegion(ctx, req, region)
+			}
+		}
 		matchScroll = func(a, b platform.Frame) ScrollMatch {
 			return matcher.matchScrollWithPage(a, b, pages.match)
 		}
@@ -4456,6 +4472,13 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 		if actionBeforeMatch.List == nil {
 			actionBeforeMatch = run.inv.matcher().Match(before)
 		}
+	}
+	if fastScroll {
+		page := actionBeforeMatch
+		if run.lastFrame != before {
+			page = pages.match(before)
+		}
+		pages.before = scrollPageSample{frame: before, page: page}
 	}
 	var rebound bottomReboundProof
 	if confirmEnd && storageAction {
@@ -4557,6 +4580,12 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 		verdict         = waitVerdictNone
 		stillOnly       = true
 	)
+	pinCandidate := func(f platform.Frame, m PageMatch) {
+		trace.pinCandidate(f)
+		if fastScroll {
+			pages.candidate = scrollPageSample{frame: f, page: m}
+		}
+	}
 	settle := func(confirming platform.Frame) (scrollOutcome, error) {
 		out.displaced = true
 		out.after, out.afterMatch, out.match = candidate, candidateMatch, candidateScroll
@@ -4604,7 +4633,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			return finish()
 		}
 		fctx, cancel := scrollFrameContext(ctx, effectiveDeadline(), run.inv.ScrollNow != nil)
-		f, err := run.storageABReadFrame(fctx, platform.FrameRequest{After: after})
+		f, err := run.storageABRead(fctx, platform.FrameRequest{After: after}, readFrame)
 		cancel()
 		if err != nil {
 			switch {
@@ -4855,7 +4884,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 						continue
 					}
 					candidate, candidateMatch, candidateScroll = f, m, direct
-					trace.pinCandidate(f)
+					pinCandidate(f, m)
 				}
 				// Even a stationary grid cannot inherit a candidate's
 				// correspondence if the occupied slots disagree.
@@ -4889,7 +4918,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 				}
 				out.settleMatch = candidateRel
 				settleStreak++
-				if settleStreak >= timing.SettleObservations {
+				if scrollSettled(settleStreak, timing.SettleObservations, fastScroll, candidate.ArrivedAt, f.ArrivedAt) {
 					return settle(f)
 				}
 				continue
@@ -4918,7 +4947,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 				// the candidate, still uncommitted until it settles.
 				candidate, candidateMatch, candidateScroll = f, m, total
 				bottomMissFrame = 0
-				trace.pinCandidate(f)
+				pinCandidate(f, m)
 				out.match = total
 				verdict = waitVerdictDisplaced
 			case total.Lost:
@@ -4985,7 +5014,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			haveCandidate = true
 			candidate, candidateMatch, candidateScroll = f, m, sm
 			bottomMissFrame = 0
-			trace.pinCandidate(f)
+			pinCandidate(f, m)
 			verdict = waitVerdictDisplaced
 			stillOnly = false
 			settleStreak = 0
@@ -5006,6 +5035,13 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			// Undecided — including a matcher that set no verdict at all:
 			// it proves neither movement nor stillness.
 			verdict, stillOnly = waitVerdictUndecided, false
+		}
+		if run.inv.fastStorageScroll && confirmEnd && !actionConflict && !haveCandidate &&
+			verdict == waitVerdictStationary && rebound.verified() && rebound.freshStill >= 3 {
+			if elapsed := run.inv.scrollNow().Sub(waitStart); elapsed >= 1200*time.Millisecond {
+				log.Printf("youkai: collect: boundary short bottom wait_ms=%d", elapsed.Milliseconds())
+				return finish()
+			}
 		}
 	}
 }
