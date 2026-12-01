@@ -84,6 +84,7 @@ type lineRecognizer struct {
 	}
 	cacheMu sync.Mutex
 	cache   map[ocrLineKey]cachedOCRLine
+	closed  bool
 }
 
 const ocrLineCacheCapacity = 4096
@@ -105,6 +106,10 @@ func (r *lineRecognizer) recognizeLine(ctx context.Context, img image.Image) (re
 	}
 	key := ocrLineKey{size: size, digest: sha256.Sum256(pixels)}
 	r.cacheMu.Lock()
+	if r.closed {
+		r.cacheMu.Unlock()
+		return r.rec.Recognize(ctx, img)
+	}
 	entry, found := r.cache[key]
 	r.cacheMu.Unlock()
 	// Compare the visible bytes so even a digest collision cannot yield a hit.
@@ -118,18 +123,20 @@ func (r *lineRecognizer) recognizeLine(ctx context.Context, img image.Image) (re
 	if err != nil {
 		return result, err
 	}
-	entry = cachedOCRLine{pixels: string(pixels), result: result}
 	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if r.closed {
+		return result, nil
+	}
 	if r.cache == nil {
 		r.cache = make(map[ocrLineKey]cachedOCRLine)
 	}
-	if len(r.cache) == ocrLineCacheCapacity {
+	if len(r.cache) >= ocrLineCacheCapacity {
 		if _, exists := r.cache[key]; !exists {
 			clear(r.cache)
 		}
 	}
-	r.cache[key] = entry
-	r.cacheMu.Unlock()
+	r.cache[key] = cachedOCRLine{pixels: string(pixels), result: result}
 	return result, nil
 }
 
@@ -273,6 +280,10 @@ func discDetailLines(lines []RecognizedLine) (zzz.DetailLines, bool) {
 // Close releases the model session; the process-wide environment stays
 // for recognition.Shutdown.
 func (r *lineRecognizer) Close() error {
+	r.cacheMu.Lock()
+	r.closed = true
+	clear(r.cache)
+	r.cacheMu.Unlock()
 	return r.rec.Close()
 }
 

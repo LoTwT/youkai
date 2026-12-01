@@ -749,7 +749,7 @@ func (d *recordDeliverer) status() saveStatus {
 	defer d.mu.Unlock()
 	return saveStatus{
 		saved:         d.savedItems,
-		pending:       d.saveErr != nil || d.sinceSave > 0 || d.savedItems < len(d.items),
+		pending:       d.saveErr != nil || d.sinceSave > 0 || d.savedItems < len(d.items) || d.finalScope != nil,
 		err:           d.saveErr,
 		finalFailures: d.finalSaveFailures,
 	}

@@ -53,7 +53,7 @@ func (m *PixelMatcher) storageTextWithin(before, after *image.RGBA, tolerance fl
 }
 
 func (m *PixelMatcher) storageDetailLinesReady(img *image.RGBA, detail *DetailEvidence) bool {
-	if !decidableDisc(detail) {
+	if img == nil || !decidableDisc(detail) {
 		return false
 	}
 	for _, line := range m.L.DetailLines {
@@ -121,7 +121,7 @@ func (run *inventoryRun) canReuseAdmittedPreClick(seed *awaitOutcome, target, at
 // Unchanged non-target badges can reuse their pre-click verdict. The badge
 // window is at the same client coordinates even in a cropped capture.
 func sameStorageBadgePixels(before, after *image.RGBA, r image.Rectangle) bool {
-	if r.Empty() || !r.In(before.Bounds()) || !r.In(after.Bounds()) {
+	if before == nil || after == nil || r.Empty() || !r.In(before.Bounds()) || !r.In(after.Bounds()) {
 		return false
 	}
 	width := 4 * r.Dx()

@@ -15,6 +15,13 @@ import (
 
 var dxgiDesktopFixture = flag.String("dxgi-desktop-fixture", "", "path to a live DXGI pattern fixture description")
 
+func TestDXGIUnsupportedMapsToDesktopUnavailable(t *testing.T) {
+	const unsupported = 0x887a0004 - 1<<32 // DXGI_ERROR_UNSUPPORTED as a signed HRESULT
+	if err := dxgiError(unsupported, "read DXGI output"); !errors.Is(err, ErrDesktopUnavailable) {
+		t.Fatalf("dxgiError(DXGI_ERROR_UNSUPPORTED) = %v, want ErrDesktopUnavailable", err)
+	}
+}
+
 func TestDXGIVisibleDesktopReadsDisjointRegions(t *testing.T) {
 	if *dxgiDesktopFixture == "" {
 		t.Skip("requires an interactive Windows desktop showing the DXGI test pattern")

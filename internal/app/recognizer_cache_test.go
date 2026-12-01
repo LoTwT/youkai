@@ -22,6 +22,45 @@ func (f stubOCRLineFunc) Recognize(ctx context.Context, img image.Image) (recogn
 
 func (stubOCRLineFunc) Close() error { return nil }
 
+type stubClosingOCRLine struct {
+	stubOCRLineFunc
+	close func() error
+}
+
+func (s stubClosingOCRLine) Close() error { return s.close() }
+
+func TestLineRecognizerClearsCacheAndDelegatesAfterClose(t *testing.T) {
+	ctx := context.Background()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	calls := 0
+	closed := false
+	r := &lineRecognizer{rec: stubClosingOCRLine{
+		stubOCRLineFunc: func(context.Context, image.Image) (recognition.Result, error) {
+			calls++
+			if closed {
+				return recognition.Result{}, recognition.ErrClosed
+			}
+			return recognition.Result{Text: "Cached"}, nil
+		},
+		close: func() error {
+			closed = true
+			return nil
+		},
+	}}
+	if _, err := r.recognizeLine(ctx, img); err != nil || len(r.cache) != 1 {
+		t.Fatalf("before Close: err=%v, cache entries=%d, want one cached result", err, len(r.cache))
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.cache) != 0 {
+		t.Fatalf("after Close: cache entries=%d, want 0", len(r.cache))
+	}
+	if _, err := r.recognizeLine(ctx, img); !errors.Is(err, recognition.ErrClosed) || calls != 2 {
+		t.Fatalf("after Close: err=%v, calls=%d, want ErrClosed from the second underlying call", err, calls)
+	}
+}
+
 func TestLineRecognizerCachesExactPixels(t *testing.T) {
 	ctx := context.Background()
 	calls := 0
