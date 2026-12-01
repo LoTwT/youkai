@@ -11,10 +11,11 @@ import (
 func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 	// Normal app startup must not pick up stale performance overrides.
 	env := envOf(map[string]string{
-		"YOUKAI_STORAGE_MATCH_AB":     "A",
-		"YOUKAI_STORAGE_FAST_BADGES":  "1",
-		"YOUKAI_STORAGE_FAST_SCROLL":  "0",
-		"YOUKAI_DEFER_WRAP_LIVE_READ": "0",
+		"YOUKAI_STORAGE_MATCH_AB":       "A",
+		"YOUKAI_STORAGE_FAST_BADGES":    "1",
+		"YOUKAI_STORAGE_FAST_SCROLL":    "0",
+		"YOUKAI_STORAGE_FOCUSED_DETAIL": "0",
+		"YOUKAI_DEFER_WRAP_LIVE_READ":   "0",
 	})
 	line, err := verifyWindowsStorageSelfTest(env)
 	if err != nil {
@@ -33,6 +34,7 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 		ReuseFrameMatch:   true,
 		FastBeforeClick:   true,
 		PacedDetail:       true,
+		FocusedDetail:     true,
 		BatchEvidence:     true,
 		AdmissionPipeline: true,
 		SavedSnapshot:     true,
@@ -82,6 +84,19 @@ func TestDeveloperStorageFastScrollOverride(t *testing.T) {
 		})
 		settings := storageconfig.ForApp("windows", env)
 		if settings.FastScroll != (value == "1") || settings.FastBadges {
+			t.Errorf("developer override %q produced settings %+v", value, settings)
+		}
+	}
+}
+
+func TestDeveloperStorageFocusedDetailOverride(t *testing.T) {
+	for _, value := range []string{"", "0", "1"} {
+		env := envOf(map[string]string{
+			"YOUKAI_GAME_SOURCE":            "drive-storage",
+			"YOUKAI_STORAGE_FOCUSED_DETAIL": value,
+		})
+		settings := storageconfig.ForApp("windows", env)
+		if settings.FocusedDetail != (value == "1") || settings.FastBadges {
 			t.Errorf("developer override %q produced settings %+v", value, settings)
 		}
 	}

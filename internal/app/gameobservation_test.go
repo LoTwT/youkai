@@ -358,6 +358,12 @@ func TestProjectDiscObservationRejectsOutsideContent(t *testing.T) {
 	if _, err := ProjectDiscObservation(noFrame); err == nil {
 		t.Fatal("the projection must refuse a capture without a frame")
 	}
+	regionFrame := base
+	regionFrame.Image = image.NewRGBA(image.Rect(20, 20, 80, 100))
+	regionFrame.Lines = []collect.LineRegion{{Role: "name", Rect: image.Rect(10, 30, 30, 40)}}
+	if _, err := ProjectDiscObservation(regionFrame); err == nil {
+		t.Fatal("the projection must refuse a line that extends outside the captured pixels")
+	}
 }
 
 // T44: the deliverer writes context crops as evidence files, keeps them

@@ -109,6 +109,10 @@ func weakStorageMatch(p PageMatch) (PageMatch, *weakSelectionEvidence) {
 // between-tier border is recorded in ListEvidence.weakSelection with
 // Selected=-1; storageMatch hides that structure from every public caller.
 func (m *PixelMatcher) storageMatchDetailed(f platform.Frame) PageMatch {
+	return m.storageMatchWithBadgeAnchor(f, nil)
+}
+
+func (m *PixelMatcher) storageMatchWithBadgeAnchor(f platform.Frame, anchor *storageBadgeAnchor) PageMatch {
 	header := m.storageHeader(f)
 	if header.Page != PageDriveStorage {
 		return header
@@ -123,7 +127,13 @@ func (m *PixelMatcher) storageMatchDetailed(f platform.Frame) PageMatch {
 			occupied[i] = false
 		case bar >= m.C.BarOccupiedMin:
 			occupied[i] = true
-			positions[i] = m.positionVerdict(f.Image, m.L.CardPositionRect(i), m.L.CardPositions)
+			window := m.L.CardPositionRect(i)
+			if anchor != nil && i != anchor.target && anchor.list.Occupied[i] &&
+				anchor.list.Positions[i].known() && sameStorageBadgePixels(anchor.frame.Image, f.Image, window) {
+				positions[i] = anchor.list.Positions[i]
+			} else {
+				positions[i] = m.positionVerdict(f.Image, window, m.L.CardPositions)
+			}
 		default:
 			return m.unknown("frame %d: drive-storage slot %d's occupancy bar mean %d is between %d and %d",
 				f.ID, i, bar, m.C.BarEmptyMax, m.C.BarOccupiedMin)
