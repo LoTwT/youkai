@@ -1,6 +1,6 @@
 // Package windows is the Windows platform base of the scanner: target
-// window identity, client-area geometry with DPI verification, GDI
-// desktop-region capture, bounded short input through SendInput,
+// window identity, client-area geometry with DPI verification, GDI and
+// DXGI desktop capture, bounded short input through SendInput,
 // foreground and visibility checks, and the global stop hotkey.
 //
 // Scope and boundaries (T2 §2.1, architecture §3): the package is a
@@ -15,13 +15,14 @@
 // surface, the hotkey state machine) and their tests run on any platform
 // against API fakes. Win32 calls live in //go:build windows files, built
 // on golang.org/x/sys/windows system DLL calls plus a few
-// user32/gdi32/shcore procedure declarations — no cgo. The SendInput
-// INPUT structure layout is pinned to windows/amd64.
+// user32/gdi32/shcore procedure declarations. DXGI uses a Windows cgo
+// bridge. The SendInput INPUT structure layout is pinned to windows/amd64.
 //
 // Handle lifetimes are explicit: HWND values are borrowed per call and
 // never held beyond one verification pass; process handles are opened
-// and closed inside a single query; the capture path owns its DCs and
-// bitmap within one call and releases them even on failure; the stop
+// and closed inside a single query; full-frame GDI owns its destination
+// within one call, while regional DXGI and DIB destinations are scoped
+// to the session and released on close; the stop
 // hotkey is registered, delivered and unregistered on one locked OS
 // thread that owns the message loop.
 //

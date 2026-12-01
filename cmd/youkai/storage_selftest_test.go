@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/LoTwT/youkai/internal/platform"
 	"github.com/LoTwT/youkai/internal/storageconfig"
 )
 
@@ -19,9 +20,10 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	var actual struct {
-		Source string
-		Model  struct{ Version, SHA256 string }
-		Config storageconfig.Config
+		Source            string
+		Model             struct{ Version, SHA256 string }
+		Config            storageconfig.Config
+		DXGIRegionCapture *bool `json:"dxgiRegionCapture"`
 	}
 	if err := json.Unmarshal([]byte(line), &actual); err != nil {
 		t.Fatal(err)
@@ -39,6 +41,9 @@ func TestWindowsStorageSelfTestReportsVerifiedDefaults(t *testing.T) {
 	if actual.Source != "drive-storage" || actual.Config != want ||
 		len(actual.Model.Version) != 64 || len(actual.Model.SHA256) != 64 {
 		t.Fatalf("unexpected Windows startup profile: %s", line)
+	}
+	if actual.DXGIRegionCapture == nil || *actual.DXGIRegionCapture != platform.WindowsDXGICaptureBuilt {
+		t.Fatalf("Windows startup profile must report the compiled DXGI capability: %s", line)
 	}
 	if mac := storageconfig.ForApp("darwin", envOf(nil)); mac != (storageconfig.Config{}) {
 		t.Fatalf("unexpected macOS defaults: %+v", mac)

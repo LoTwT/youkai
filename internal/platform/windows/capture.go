@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// DC and GDIObject are GDI handle values. They are borrowed inside one
-// CaptureRect call and never outlive it.
+// DC and GDIObject are GDI handle values.
 type DC uintptr
 type GDIObject uintptr
 
@@ -44,11 +43,8 @@ const (
 	MaxCaptureBytes     = 64 << 20
 )
 
-// CaptureMeta records the timing of one capture call: when the machine
-// called into GDI and when it returned. It says nothing about the game:
-// a successful capture, a non-black frame or a fast return is not
-// evidence of a new game frame, and GDI provides no presentation
-// counter on this path.
+// CaptureMeta records the start and completion of a native capture call.
+// These timestamps describe local acquisition.
 type CaptureMeta struct {
 	RequestedAt time.Time
 	CompletedAt time.Time
@@ -64,13 +60,10 @@ type CaptureMeta struct {
 // pixels are valid but a cleanup call failed and a handle may have
 // leaked — the error says which.
 func CaptureRect(gdi GDI, rect PixelRect) (img *CapturedImage, meta CaptureMeta, err error) {
+	if err := checkCaptureRect(rect); err != nil {
+		return nil, meta, err
+	}
 	w, h := rect.Dx(), rect.Dy()
-	if w < 1 || h < 1 {
-		return nil, meta, fmt.Errorf("capture rect %v is empty", rect)
-	}
-	if w > MaxCaptureDimension || h > MaxCaptureDimension || int64(w)*int64(h)*4 > MaxCaptureBytes {
-		return nil, meta, fmt.Errorf("capture rect %d×%d exceeds the bound %d×%d / %d bytes", w, h, MaxCaptureDimension, MaxCaptureDimension, MaxCaptureBytes)
-	}
 	meta.RequestedAt = time.Now()
 	defer func() { meta.CompletedAt = time.Now() }()
 
@@ -130,16 +123,33 @@ func CaptureRect(gdi GDI, rect PixelRect) (img *CapturedImage, meta CaptureMeta,
 	return img, meta, nil
 }
 
+func checkCaptureRect(rect PixelRect) error {
+	w, h := rect.Dx(), rect.Dy()
+	if w < 1 || h < 1 {
+		return fmt.Errorf("capture rect %v is empty", rect)
+	}
+	if w > MaxCaptureDimension || h > MaxCaptureDimension || int64(w)*int64(h)*4 > MaxCaptureBytes {
+		return fmt.Errorf("capture rect %d×%d exceeds the bound %d×%d / %d bytes", w, h, MaxCaptureDimension, MaxCaptureDimension, MaxCaptureBytes)
+	}
+	return nil
+}
+
 // CaptureFrame captures the current client region of a verified
 // geometry and binds the result to its geometry version — the "image
 // observation" handover of T2 §4.2. The geometry must be non-empty and
 // carry a version; the caller derives input coordinates only from
 // observations of the version they were taken under.
 func CaptureFrame(gdi GDI, geo ClientGeometry, frameRef string) (ImageObservation, *PlatformFault) {
+	return captureFrame(geo, frameRef, func(rect PixelRect) (*CapturedImage, CaptureMeta, error) {
+		return CaptureRect(gdi, rect)
+	})
+}
+
+func captureFrame(geo ClientGeometry, frameRef string, capture func(PixelRect) (*CapturedImage, CaptureMeta, error)) (ImageObservation, *PlatformFault) {
 	if geo.Version == 0 || geo.Client.Empty() {
 		return ImageObservation{}, NewFault(CodeCaptureFailed, "no verified client geometry to capture", nil, PhaseCapture, time.Now(), geo.Version)
 	}
-	img, meta, err := CaptureRect(gdi, geo.Client)
+	img, meta, err := capture(geo.Client)
 	if err != nil {
 		return ImageObservation{}, NewFault(CodeCaptureFailed, "GDI capture failed", err, PhaseCapture, time.Now(), geo.Version)
 	}

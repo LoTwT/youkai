@@ -117,6 +117,17 @@ type Session interface {
 	Close() CloseReport
 }
 
+// RegionFramer captures a sequenced frame with client-relative pixels in region.
+type RegionFramer interface {
+	FrameRegion(ctx context.Context, req FrameRequest, region image.Rectangle) (Frame, error)
+}
+
+// SparseRegionFramer captures non-empty client-relative regions of one desktop
+// image. The frame describes which pixels in the bounding rectangle are available.
+type SparseRegionFramer interface {
+	FrameRegions(ctx context.Context, req FrameRequest, regions []image.Rectangle) (Frame, error)
+}
+
 // Activator is an optional Session capability: bring the locked target
 // application to the foreground. A user-initiated scan calls it once
 // before waiting for readiness, so the user does not have to click back

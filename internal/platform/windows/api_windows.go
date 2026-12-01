@@ -54,10 +54,12 @@ var (
 	procCreateCompatibleDC     = modGdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC               = modGdi32.NewProc("DeleteDC")
 	procCreateCompatibleBitmap = modGdi32.NewProc("CreateCompatibleBitmap")
+	procCreateDIBSection       = modGdi32.NewProc("CreateDIBSection")
 	procSelectObject           = modGdi32.NewProc("SelectObject")
 	procDeleteObject           = modGdi32.NewProc("DeleteObject")
 	procBitBlt                 = modGdi32.NewProc("BitBlt")
 	procGetDIBits              = modGdi32.NewProc("GetDIBits")
+	procGDIFlush               = modGdi32.NewProc("GdiFlush")
 
 	procGetDpiForMonitor = modShcore.NewProc("GetDpiForMonitor")
 

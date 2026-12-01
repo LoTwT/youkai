@@ -542,6 +542,165 @@ func (w *winWorld) config() SessionConfig {
 	}
 }
 
+type fakeDesktopRegions struct {
+	tiles  []windows.PixelRect
+	after  time.Time
+	err    error
+	closed bool
+}
+
+func (d *fakeDesktopRegions) CaptureRegions(_ context.Context, geo windows.ClientGeometry, tiles []windows.PixelRect, after time.Time) (windows.RegionCaptureResult, error) {
+	d.tiles, d.after = tiles, after
+	now := time.Now()
+	result := windows.RegionCaptureResult{
+		Meta: windows.CaptureMeta{RequestedAt: now.Add(-time.Millisecond), CompletedAt: now},
+	}
+	if d.err != nil {
+		return result, d.err
+	}
+	w, h := geo.Client.Dx(), geo.Client.Dy()
+	result.Image = &windows.CapturedImage{Pixels: make([]byte, w*h*4), Width: w, Height: h, Stride: w * 4}
+	return result, nil
+}
+
+func (d *fakeDesktopRegions) Close() error {
+	d.closed = true
+	return nil
+}
+
+type fakeWinRegionDIB struct {
+	fakeWinGDI
+	pixels []byte
+	source windows.PixelRect
+}
+
+func (g *fakeWinRegionDIB) CreateDIBSection(_ windows.DC, w, h int) (windows.GDIObject, []byte, error) {
+	g.pixels = make([]byte, w*h*4)
+	return 3, g.pixels, nil
+}
+
+func (g *fakeWinRegionDIB) BitBlt(dst windows.DC, _, _, w, h int, _ windows.DC, x, y int) error {
+	g.source = windows.PixelRect{
+		Min: windows.PixelPoint{X: x, Y: y},
+		Max: windows.PixelPoint{X: x + w, Y: y + h},
+	}
+	return g.GetDIBits(dst, 3, g.pixels, w, h)
+}
+
+func (g *fakeWinRegionDIB) Flush() error { return nil }
+
+func TestWinDesktopRegionsReportCoverageAndDIBFallback(t *testing.T) {
+	w := newWinWorld(t)
+	dxgi := &fakeDesktopRegions{}
+	dib := &fakeWinRegionDIB{}
+	w.adapter.natives.NewDesktopRegionCapture = func() windows.DesktopRegionCapture { return dxgi }
+	w.adapter.natives.NewRegionDIBCapture = func() *windows.DIBCapture { return windows.NewDIBCapture(dib) }
+	ctx := context.Background()
+	session, err := w.adapter.Open(ctx, w.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	regional := session.(SparseRegionFramer)
+	first, second := image.Rect(30, 40, 40, 50), image.Rect(61, 72, 71, 82)
+	bounds := first.Union(second)
+	regions := []image.Rectangle{first, second}
+	req := FrameRequest{After: time.Now()}
+	f, err := regional.FrameRegions(ctx, req, regions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := image.Rect(0, 0, 1920, 1080)
+	if f.CaptureBackend != "dxgi" || f.CaptureFallback || f.Geometry == 0 ||
+		f.Image.Bounds() != bounds || f.Content != content ||
+		!f.CoversRegion(first) || !f.CoversRegion(second) || f.CoversRegion(bounds) {
+		t.Fatalf("unexpected sparse frame: %+v", f)
+	}
+	firstScreen := windows.PixelRect{Min: windows.PixelPoint{X: 40, Y: 60}, Max: windows.PixelPoint{X: 50, Y: 70}}
+	if len(dxgi.tiles) != 2 || dxgi.tiles[0] != firstScreen || dxgi.after != req.After {
+		t.Fatalf("DXGI got tiles %v and fence %v", dxgi.tiles, dxgi.after)
+	}
+	regions[0] = second
+	if !f.CoversRegion(first) {
+		t.Fatal("changing the request's slice invalidated coverage of a published frame")
+	}
+	regions[0] = first
+
+	for _, backendErr := range []error{windows.ErrDesktopFrameIdle, windows.ErrDesktopUnavailable} {
+		dxgi.err = backendErr
+		fallback, err := regional.FrameRegions(ctx, req, regions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fallback.ID <= f.ID || fallback.CaptureBackend != "gdi-dib" || !fallback.CaptureFallback ||
+			fallback.Image.Bounds() != bounds || !fallback.CoversRegion(bounds) ||
+			fallback.NativeCaptureDuration < time.Millisecond {
+			t.Fatalf("unexpected DIB frame for %v: %+v", backendErr, fallback)
+		}
+	}
+	wantSource := windows.PixelRect{Min: firstScreen.Min, Max: windows.PixelPoint{X: 81, Y: 102}}
+	if dib.source != wantSource || w.gdi.captures != 1 {
+		t.Fatalf("fallback captured %v, want %v, full-frame GDI calls %d", dib.source, wantSource, w.gdi.captures)
+	}
+	dxgi.err = errors.New("desktop capture denied")
+	_, err = regional.FrameRegions(ctx, req, regions)
+	var fault *Fault
+	if !errors.As(err, &fault) || fault.Code != CodeCaptureStopped || dib.captures != 2 {
+		t.Fatalf("hard DXGI error got %v and %d DIB captures", err, dib.captures)
+	}
+	full, err := session.Frame(ctx, req)
+	if err != nil || full.Image.Bounds() != content || !full.CoversRegion(content) || full.CaptureBackend != "" || w.gdi.captures != 2 {
+		t.Fatalf("full-frame GDI: %+v, err=%v, GDI calls=%d", full, err, w.gdi.captures)
+	}
+	if report := session.Close(); !report.CaptureStopped || !dxgi.closed {
+		t.Fatalf("closing the session did not release DXGI: %+v", report)
+	}
+}
+
+func TestWinRegionRejectsInvalidTiles(t *testing.T) {
+	w := newWinWorld(t)
+	ctx := context.Background()
+	session, err := w.adapter.Open(ctx, w.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	regional := session.(SparseRegionFramer)
+	for _, regions := range [][]image.Rectangle{
+		nil,
+		{image.Rect(10, 10, 20, 20), image.Rect(11, 11, 11, 20)},
+		{image.Rect(1900, 0, 1930, 10)},
+	} {
+		_, err := regional.FrameRegions(ctx, FrameRequest{}, regions)
+		var fault *Fault
+		if !errors.As(err, &fault) || fault.Code != CodeGeometryInvalid {
+			t.Fatalf("regions %v: got %v, want geometry fault", regions, err)
+		}
+	}
+	if w.gdi.captures != 1 {
+		t.Fatalf("invalid regional requests performed a capture: %d GDI calls including the open probe", w.gdi.captures)
+	}
+}
+
+func TestWinRegionUsesDIBWithoutDXGI(t *testing.T) {
+	w := newWinWorld(t)
+	w.adapter.natives.NewRegionDIBCapture = func() *windows.DIBCapture {
+		return windows.NewDIBCapture(&fakeWinRegionDIB{})
+	}
+	ctx := context.Background()
+	s, err := w.adapter.Open(ctx, w.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	region := image.Rect(1400, 200, 1410, 210)
+	f, err := s.(RegionFramer).FrameRegion(ctx, FrameRequest{}, region)
+	if err != nil || f.CaptureBackend != "gdi-dib" || f.CaptureFallback ||
+		f.Image.Bounds() != region || !f.CoversRegion(region) || w.gdi.captures != 1 {
+		t.Fatalf("unexpected DIB-only frame: %+v, err=%v", f, err)
+	}
+}
+
 func (w *winWorld) faultCount(code string) int {
 	w.faultsMu.Lock()
 	defer w.faultsMu.Unlock()

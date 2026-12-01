@@ -17,11 +17,18 @@ func windowsStorageDescription(settings storageconfig.Config) (string, error) {
 		return "", err
 	}
 	line, err := json.Marshal(struct {
-		Source string                       `json:"source"`
-		Model  collect.StorageGlyphIdentity `json:"model"`
-		Config storageconfig.Config         `json:"config"`
-		Trace  bool                         `json:"pageUnknownTrace"`
-	}{"drive-storage", model, settings, collect.StoragePageTraceBuilt})
+		Source            string                       `json:"source"`
+		Model             collect.StorageGlyphIdentity `json:"model"`
+		Config            storageconfig.Config         `json:"config"`
+		Trace             bool                         `json:"pageUnknownTrace"`
+		DXGIRegionCapture bool                         `json:"dxgiRegionCapture"`
+	}{
+		Source:            "drive-storage",
+		Model:             model,
+		Config:            settings,
+		Trace:             collect.StoragePageTraceBuilt,
+		DXGIRegionCapture: platform.WindowsDXGICaptureBuilt,
+	})
 	return string(line), err
 }
 
