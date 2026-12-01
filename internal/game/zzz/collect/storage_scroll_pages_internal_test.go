@@ -122,8 +122,10 @@ func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
 		name  string
 		first *image.RGBA
 		early bool
+		times []int
 	}{
 		{name: "verified", first: shifted, early: true},
+		{name: "verified with only two still frames at 1200 ms", first: shifted, early: true, times: []int{100, 400, 1200, 1201, 1300}},
 		{name: "absent", first: before.Image},
 		{name: "unreadable card in last cell", first: invalid},
 	} {
@@ -133,8 +135,12 @@ func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
 			start := time.Now()
 			now := start
 			inv.ScrollNow = func() time.Time { return now }
-			frames := make([]platform.Frame, 0, 6)
-			for i, ms := range []int{100, 400, 900, 1199, 1200, 1300} {
+			times := tc.times
+			if times == nil {
+				times = []int{100, 400, 900, 1199, 1200, 1300}
+			}
+			frames := make([]platform.Frame, 0, len(times))
+			for i, ms := range times {
 				f := before
 				f.ID = uint64(i + 2)
 				f.ArrivedAt = start.Add(time.Duration(ms) * time.Millisecond)

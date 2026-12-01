@@ -3027,6 +3027,7 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 	timing.association = assoc
 	switch out.match.Detail.Quality {
 	case QualityNotS:
+		run.preClickAdmissionID = 0
 		cell.State = slotNotS
 		cell.ResolvedFrameID = out.frame.ID
 		run.selectionTracked = true
@@ -3560,6 +3561,11 @@ func (run *inventoryRun) awaitDetailFrames(ctx context.Context, baseline platfor
 }
 
 func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline platform.Frame, baselineDetail *DetailEvidence, target int, initial bool, revisitCheck func(platform.Frame, PageMatch) error, allowBadgeTransient bool, preClick platform.Frame) (detailOutcome, error) {
+	paced := allowBadgeTransient && revisitCheck == nil && !initial && run.pacedStorageDetailEnabled(preClick)
+	return run.awaitDetailFramesWithPacing(ctx, baseline, baselineDetail, target, initial, revisitCheck, allowBadgeTransient, preClick, paced)
+}
+
+func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseline platform.Frame, baselineDetail *DetailEvidence, target int, initial bool, revisitCheck func(platform.Frame, PageMatch) error, allowBadgeTransient bool, preClick platform.Frame, paced bool) (detailOutcome, error) {
 	deadline := time.Now().Add(run.inv.actionBudget())
 	stage := "normal_detail"
 	if a := run.abTiming; a != nil && (a.stage == "reference_out" || a.stage == "reference_return") {
@@ -3589,7 +3595,6 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 		}
 	}
 	var targetBadgeAnchor platform.Frame
-	paced := allowBadgeTransient && revisitCheck == nil && !initial && run.pacedStorageDetailEnabled(preClick)
 	readFrame := run.view.Frame
 	var focus *storageBadgeAnchor
 	var confirmAfter time.Time
@@ -4586,7 +4591,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			actionBeforeMatch = run.inv.matcher().Match(before)
 		}
 	}
-	if fastScroll {
+	if pages != nil {
 		page := actionBeforeMatch
 		if run.lastFrame != before {
 			page = pages.match(before)
@@ -4695,7 +4700,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 	)
 	pinCandidate := func(f platform.Frame, m PageMatch) {
 		trace.pinCandidate(f)
-		if fastScroll {
+		if pages != nil {
 			pages.candidate = scrollPageSample{frame: f, page: m}
 		}
 	}

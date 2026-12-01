@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"testing"
 	"time"
@@ -23,6 +25,40 @@ func newPipelinedDeliverer(t *testing.T, store recordStore, id string) *recordDe
 	}, nil)
 	d.admitPipeline = storageconfig.WindowsSettings().AdmissionPipeline
 	return d
+}
+
+func TestPipelinedFinalScopePendingWithoutAdmissions(t *testing.T) {
+	const id = "pipelined-empty-final-scope"
+	store := newFlakyStore(t, t.TempDir())
+	d := newPipelinedDeliverer(t, store, id)
+	if err := d.observeScope([]byte(`{"coverage":"unknown"}`)); err != nil {
+		t.Fatal(err)
+	}
+	savedGeneration := d.generation()
+	if status := d.status(); status.pending || status.saved != 0 {
+		t.Fatalf("after precheck: status=%+v, want a clean empty checkpoint", status)
+	}
+	const finalScope = `{"coverage":"partial"}`
+	if err := d.observeScope([]byte(finalScope)); err != nil {
+		t.Fatal(err)
+	}
+	if status := d.status(); !status.pending || status.saved != 0 || d.generation() != savedGeneration {
+		t.Fatalf("before finish: status=%+v, generation=%d, want only the final scope pending", status, d.generation())
+	}
+	if err := d.finish(scan.Snapshot{End: scan.EndCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	if status := d.status(); status.pending || status.saved != 0 {
+		t.Fatalf("after finish: status=%+v, want a clean empty checkpoint", status)
+	}
+	final, err := store.LoadLatest(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedScope bytes.Buffer
+	if err := json.Compact(&savedScope, final.Checkpoint.Session.ObservedScope); err != nil || savedScope.String() != finalScope {
+		t.Fatalf("saved scope=%s, err=%v, want %s", final.Checkpoint.Session.ObservedScope, err, finalScope)
+	}
 }
 
 func TestPipelinedAdmissionCheckpointContainsOnlyWrittenEvidence(t *testing.T) {

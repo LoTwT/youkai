@@ -17,6 +17,7 @@ struct youkaidxgi {
 };
 
 void youi_dxgi_close(youkaidxgi *state) {
+    if (!state) return;
     if (state->readback) ID3D11Texture2D_Release(state->readback);
     if (state->output) IDXGIOutputDuplication_Release(state->output);
     if (state->context) ID3D11DeviceContext_Release(state->context);
@@ -100,6 +101,8 @@ static HRESULT ensure_readback(youkaidxgi *state, UINT width, UINT height) {
     if (state->readback) {
         ID3D11Texture2D_Release(state->readback);
         state->readback = NULL;
+        state->width = 0;
+        state->height = 0;
     }
     D3D11_TEXTURE2D_DESC desc = {0};
     desc.Width = width;
@@ -120,17 +123,31 @@ static HRESULT ensure_readback(youkaidxgi *state, UINT width, UINT height) {
 
 static HRESULT read_regions(youkaidxgi *state, IDXGIResource *resource, UINT x, UINT y,
     UINT width, UINT height, const youi_dxgi_tile *tiles, UINT count, uint8_t *rgba) {
-    HRESULT hr = ensure_readback(state, width, height);
-    if (FAILED(hr)) return hr;
+    if (count > 0 && (!tiles || !rgba)) return E_INVALIDARG;
+    for (UINT i = 0; i < count; i++) {
+        const youi_dxgi_tile tile = tiles[i];
+        if (tile.x > width || tile.y > height || tile.width > width - tile.x || tile.height > height - tile.y) {
+            return E_INVALIDARG;
+        }
+    }
     ID3D11Texture2D *surface = NULL;
-    hr = IDXGIResource_QueryInterface(resource, &IID_ID3D11Texture2D, (void **)&surface);
+    HRESULT hr = IDXGIResource_QueryInterface(resource, &IID_ID3D11Texture2D, (void **)&surface);
     if (FAILED(hr)) return hr;
     D3D11_TEXTURE2D_DESC desktop;
     ID3D11Texture2D_GetDesc(surface, &desktop);
-    if (desktop.Format != DXGI_FORMAT_B8G8R8A8_UNORM || x > desktop.Width || y > desktop.Height ||
+    if (desktop.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        ID3D11Texture2D_Release(surface);
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+    if (x > desktop.Width || y > desktop.Height ||
         width > desktop.Width - x || height > desktop.Height - y) {
         ID3D11Texture2D_Release(surface);
         return E_INVALIDARG;
+    }
+    hr = ensure_readback(state, width, height);
+    if (FAILED(hr)) {
+        ID3D11Texture2D_Release(surface);
+        return hr;
     }
     for (UINT i = 0; i < count; i++) {
         const youi_dxgi_tile tile = tiles[i];

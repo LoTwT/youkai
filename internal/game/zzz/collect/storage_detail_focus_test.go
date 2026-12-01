@@ -22,6 +22,9 @@ func TestStorageFocusRequiresTextInEachPresentBand(t *testing.T) {
 		}
 	}
 	filled := &DetailEvidence{Quality: QualityS, Substats: 3}
+	if m.storageDetailLinesReady(nil, filled) {
+		t.Fatal("missing pixels cannot prove readable text")
+	}
 	if !m.storageDetailLinesReady(before, filled) {
 		t.Fatal("three populated substat bands must pass when there is no fourth")
 	}
@@ -196,6 +199,9 @@ func TestStorageFocusBadgeCacheChecksEveryPixel(t *testing.T) {
 	before := image.NewRGBA(image.Rect(0, 0, 16, 16))
 	after := image.NewRGBA(image.Rect(3, 4, 13, 14))
 	badge := image.Rect(5, 7, 9, 10)
+	if sameStorageBadgePixels(nil, after, badge) || sameStorageBadgePixels(before, nil, badge) {
+		t.Fatal("missing badge pixels must force a fresh match")
+	}
 	if !sameStorageBadgePixels(before, after, badge) {
 		t.Fatal("identical bytes must compare equal at client coordinates")
 	}
@@ -207,9 +213,11 @@ func TestStorageFocusBadgeCacheChecksEveryPixel(t *testing.T) {
 
 type storagePreClickSparseView struct {
 	*scrollFastRegionView
+	sparseCalls int
 }
 
 func (v *storagePreClickSparseView) FrameRegions(ctx context.Context, req platform.FrameRequest, tiles []image.Rectangle) (platform.Frame, error) {
+	v.sparseCalls++
 	f, err := v.Frame(ctx, req)
 	if err != nil {
 		return f, err
@@ -225,6 +233,78 @@ func (v *storagePreClickSparseView) FrameRegions(ctx context.Context, req platfo
 	f.Image = pixels
 	f.Coverage = &platform.FrameCoverage{Regions: tiles}
 	return f, nil
+}
+
+func TestStorageFocusDetailWait(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		weak bool
+	}{
+		{name: "readable line proves attribution"},
+		{name: "weak selection falls back to full frames", weak: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+			inv.ActionBudget, inv.StableFrames = 10*time.Second, 2
+			inv.DetailStableSpan = 2 * inv.ActionBudget
+			if tc.weak {
+				inv.DetailStableSpan = -1
+			}
+			m := storagePixelMatcher(inv.Matcher)
+			const target = 2
+			start := time.Now().Add(-focusedDetailFloor)
+			makeFrame := func(id uint64, selected, borderHits int) platform.Frame {
+				f := storageReviewPixelFrame(m.L, id, 10, 300, 323)
+				f.ArrivedAt = start.Add(time.Duration(id-1) * 40 * time.Millisecond)
+				weakSelectionReviewBorder(m.L, f, selected, borderHits)
+				weakSelectionReviewDetail(m, f, 3)
+				if id != 1 {
+					band := m.detailLine(LineSub2)
+					width := 12
+					if tc.weak {
+						width = band.Dx() / 3
+					}
+					band.Max.X = band.Min.X + width
+					draw.Draw(f.Image, band, image.Black, image.Point{}, draw.Src)
+				}
+				return f
+			}
+			before := makeFrame(1, target-1, m.C.SelectionHitMin)
+			strong := makeFrame(2, target, m.C.SelectionHitMin)
+			frames := []platform.Frame{strong, makeFrame(3, target, m.C.SelectionHitMin)}
+			if tc.weak {
+				frames[1] = makeFrame(3, target, 70)
+				frames = append(frames, makeFrame(4, target, m.C.SelectionHitMin), makeFrame(5, target, m.C.SelectionHitMin))
+			}
+			view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
+				storageReviewFrames: &storageReviewFrames{frames: frames},
+			}}
+			pre := m.Match(before)
+			run := inventoryRun{
+				inv: inv, view: view, geo: before.Geometry, filterActive: true,
+				listMatch: pre, lastArrived: before.ArrivedAt, newestFrameID: before.ID,
+				rangeProof: positionRange{Verified: true},
+			}
+			run.ledger = run.newStorageLedger(pre, before.ID)
+			out, err := run.awaitDetailFramesWithPacing(t.Context(), before, pre.Detail, target, false, nil, true, before, true)
+			if err != nil || out.class != awaitStable || !out.stable || view.sparseCalls != 2 {
+				t.Fatalf("detail wait class=%v, stable=%t, sparse reads=%d, err=%v, match=%s", out.class, out.stable, view.sparseCalls, err, out.match.Evidence)
+			}
+			if tc.weak {
+				if !out.sawWeakSelection || out.frame.ID != 5 || out.frame.Coverage != nil || out.focusedStableSpan != 0 {
+					t.Fatalf("weak selection must settle on full frame 5: weak=%t, frame=%d, coverage=%v, focused span=%v",
+						out.sawWeakSelection, out.frame.ID, out.frame.Coverage, out.focusedStableSpan)
+				}
+			} else if out.sawDifferent || out.frame.ID != 3 || out.frame.Coverage == nil || out.focusedStableSpan != earlyDetailSpan {
+				t.Fatalf("single-line change must settle on sparse frame 3: whole pane changed=%t, frame=%d, coverage=%v, focused span=%v",
+					out.sawDifferent, out.frame.ID, out.frame.Coverage, out.focusedStableSpan)
+			}
+		})
+	}
 }
 
 func TestStoragePreClickUsesSupportedRegionsAndFullFrameFallback(t *testing.T) {
