@@ -113,6 +113,10 @@ func projectRegions(obs collect.Observation, regions []collect.LineRegion, kind 
 			return nil, fmt.Errorf("app: project disc observation: %s %q region %v is outside the content region %v",
 				kind, region.Role, r, obs.Content)
 		}
+		if !r.In(obs.Image.Bounds()) {
+			return nil, fmt.Errorf("app: project disc observation: %s %q region %v is outside the capture bounds %v",
+				kind, region.Role, r, obs.Image.Bounds())
+		}
 		crop := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 		draw.Draw(crop, crop.Bounds(), obs.Image, r.Min, draw.Src)
 		crops = append(crops, LineCrop{

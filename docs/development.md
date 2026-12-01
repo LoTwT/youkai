@@ -311,10 +311,12 @@ Mac 上的 Windows 交叉编译检查只用于尽早发现编译与平台隔离�
 pwsh -File scripts/windows-build-portable.ps1 -Resources <已核资源目录> -Output <新便携目录>
 ```
 
-从当前主线构建的 Windows 安装版默认扫描游戏内「驱动仓库」，并与本地 QA 便携版从同一源码编入 [5/6 徽标权重](specs/t3-ocr-runtime-model-samples.md#驱动仓库-56-徽标权重)。同帧匹配复用、点击前快速确认、详情采样节拍、滚动复用、按件批量保存证据、扫描期间读取已保存快照、收尾后从磁盘重读，以及[有序接纳持久化](specs/scanner-architecture.md#保存校对与导出)随正常启动生效。用户在游戏内手动打开仓库页面后开始扫描。
+Windows 安装版默认扫描游戏内「驱动仓库」，并与本地 QA 便携版从同一源码编入 [5/6 徽标权重](specs/t3-ocr-runtime-model-samples.md#驱动仓库-56-徽标权重)。正常启动即启用 DXGI 区域采集、逐像素一致的 OCR 缓存、滚动复用和快速滚动。详情采样、区域点击前确认和接纳帧复用见 [T5](specs/t5-zzz-inventory-traversal.md#84-卡片号位详情号位与接纳)。保存继续采用按件批量证据、扫描期间读取已保存快照、收尾后从磁盘重读及[有序接纳持久化](specs/scanner-architecture.md#保存校对与导出)。用户在游戏内手动打开仓库页面后开始扫描。
+
+显式开发扫描源可设置 `YOUKAI_STORAGE_FOCUSED_DETAIL=1` 启用这组点击前和详情优化，复现整仓详情采样时同时启用 `YOUKAI_STORAGE_MATCH_AB=B`、`YOUKAI_STORAGE_FAST_BEFORE_CLICK=1` 和 `YOUKAI_STORAGE_PACED_FAST_DETAIL=1`。离线区域证据对照测试读取 `YOUKAI_STORAGE_ROI_REPLAY_DIRS` 指定目录中的 `frame-*.png`，缺少外部录帧时跳过。
 
 本地 QA 包使用独立应用数据根。运行 `Start-Youkai.cmd` 可清除继承的开发覆盖值，`Start-Youkai.cmd --self-test` 可验证模型、有效配置和 OCR 资源。脚本支持用 `-GlyphModel` 和 `-ExpectedGlyphSHA256` 在本机做 overlay 实验；通过正式自检需要仓库固定的参数。对外安装文件应使用 Package 或 Release 工作流。
 
-Windows Package 和 Release 通过 `scripts/verify-windows-package.ps1` 在清空扫描环境变量后运行成品自检，并核对安装器内的 EXE 与自检 EXE 的 SHA-256。Release 同时核对更新完整归档中的 EXE。
+Windows Package 和 Release 通过 `scripts/verify-windows-package.ps1` 在清空扫描环境变量后运行成品自检。有效配置须报告 `dxgiRegionCapture`、`admissionPipeline`、`fastScroll` 和 `focusedDetail` 为 `true`，全局 `fastBadges` 为 `false`。脚本还核对安装器内的 EXE 与自检 EXE 的 SHA-256，Release 同时核对更新完整归档中的 EXE。
 
 原 Windows 便携版在 1920×1080 原生客户区扫描 1,006 件，用时 13 分 1.28 秒。逐格对账无漏扫、重复或错号，未处理为 0。正式制品的安装与升级步骤见[发布指南](release.md#windows-安装与升级验收)，发布后的结果留存见[发布后验证](release.md#发布后验证)。

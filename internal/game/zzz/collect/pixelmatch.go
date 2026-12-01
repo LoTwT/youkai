@@ -23,6 +23,9 @@ type PixelMatcher struct {
 	// valid is false when the layout or the threshold set is structurally
 	// unusable; every verdict is then "cannot determine".
 	valid                bool
+	storageEvidence      image.Rectangle
+	storageReads         []image.Rectangle
+	storageTiles         []image.Rectangle
 	partitionOneBadge    bool
 	fastCardBadges       bool
 	fastBeforeClick      bool
@@ -40,7 +43,7 @@ func NewPixelMatcher(l Layout, c Calibration) *PixelMatcher {
 }
 
 func newPixelMatcher(l Layout, c Calibration, settings storageconfig.Config) *PixelMatcher {
-	return &PixelMatcher{
+	m := &PixelMatcher{
 		L: l, C: c,
 		valid:                l.Validate() == nil && l.FitsContent(l.Content) && c.validate() == nil,
 		fastCardBadges:       settings.FastBadges,
@@ -50,18 +53,53 @@ func newPixelMatcher(l Layout, c Calibration, settings storageconfig.Config) *Pi
 		reuseScrollPages:     settings.ReuseScrollPages,
 		scrollEvidenceRegion: storageScrollEvidenceRegion(l, settings.FastScroll),
 	}
+	if m.valid && settings.FocusedDetail && l.Page == PageDriveStorage {
+		m.storageReads = l.ReadRegions()
+		var header, detail image.Rectangle
+		for _, r := range m.storageReads {
+			m.storageEvidence = m.storageEvidence.Union(r)
+			if r.Empty() || r.In(l.ListViewport) {
+				continue
+			}
+			if r.Max.X <= l.ListViewport.Max.X {
+				header = header.Union(r)
+			} else {
+				detail = detail.Union(r)
+			}
+		}
+		for _, tile := range []image.Rectangle{header, l.ListViewport, detail} {
+			if !tile.Empty() {
+				m.storageTiles = append(m.storageTiles, tile)
+			}
+		}
+	}
+	return m
 }
 
 // frameFits reports whether the frame is the calibrated display
 // configuration and covers the pixels needed by the matcher. A regional
-// storage scroll frame keeps the full client content rectangle.
+// storage frame keeps the full client content rectangle.
 func (m *PixelMatcher) frameFits(f platform.Frame) bool {
 	if f.Image == nil || f.Content != m.L.Content {
 		return false
 	}
 	bounds := f.Image.Bounds()
-	return (bounds == image.Rectangle{Max: m.L.Image} && f.CoversRegion(bounds)) ||
-		(!m.scrollEvidenceRegion.Empty() && bounds.In(f.Content) && f.CoversRegion(m.scrollEvidenceRegion))
+	if bounds == (image.Rectangle{Max: m.L.Image}) && f.CoversRegion(bounds) {
+		return true
+	}
+	if !bounds.In(f.Content) {
+		return false
+	}
+	if f.Coverage != nil && len(m.storageReads) != 0 {
+		for _, r := range m.storageReads {
+			if !r.Empty() && !f.CoversRegion(r) {
+				return false
+			}
+		}
+		return true
+	}
+	return (!m.storageEvidence.Empty() && f.CoversRegion(m.storageEvidence)) ||
+		(!m.scrollEvidenceRegion.Empty() && f.CoversRegion(m.scrollEvidenceRegion))
 }
 
 func (m *PixelMatcher) unknown(format string, args ...any) PageMatch {

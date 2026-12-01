@@ -7,6 +7,7 @@ type Config struct {
 	FastBadges        bool `json:"fastBadges"`
 	FastBeforeClick   bool `json:"fastBeforeClick"`
 	PacedDetail       bool `json:"pacedDetail"`
+	FocusedDetail     bool `json:"focusedDetail"`
 	BatchEvidence     bool `json:"batchEvidence"`
 	AdmissionPipeline bool `json:"admissionPipeline"`
 	SavedSnapshot     bool `json:"savedSnapshot"`
@@ -27,6 +28,7 @@ func WindowsSettings() Config {
 		ReuseFrameMatch:   true,
 		FastBeforeClick:   true,
 		PacedDetail:       true,
+		FocusedDetail:     true,
 		BatchEvidence:     true,
 		AdmissionPipeline: true,
 		SavedSnapshot:     true,
@@ -50,6 +52,7 @@ func FromEnv(getenv func(string) string) Config {
 		FastBadges:        getenv("YOUKAI_STORAGE_FAST_BADGES") == "1",
 		FastBeforeClick:   getenv("YOUKAI_STORAGE_FAST_BEFORE_CLICK") == "1",
 		PacedDetail:       getenv("YOUKAI_STORAGE_PACED_FAST_DETAIL") == "1",
+		FocusedDetail:     getenv("YOUKAI_STORAGE_FOCUSED_DETAIL") == "1",
 		BatchEvidence:     getenv("YOUKAI_STORAGE_BATCH_EVIDENCE") == "1",
 		AdmissionPipeline: getenv("YOUKAI_STORAGE_ADMISSION_PIPELINE") == "1",
 		SavedSnapshot:     getenv("YOUKAI_ACTIVE_CHECKPOINT_SNAPSHOT") == "1",

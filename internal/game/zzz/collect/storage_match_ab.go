@@ -19,6 +19,7 @@ type storageCandidateMatch struct {
 	matcher    *PixelMatcher
 	detailed   PageMatch
 	fastBadges bool
+	anchor     *storageBadgeAnchor
 }
 
 func (run *inventoryRun) storageCandidate(f platform.Frame) storageCandidateMatch {
@@ -80,7 +81,7 @@ func (c *storageCandidateMatch) match(f platform.Frame) PageMatch {
 		fast.fastCardBadges = true
 		m = &fast
 	}
-	c.detailed = m.storageMatchDetailed(f)
+	c.detailed = m.storageMatchWithBadgeAnchor(f, c.anchor)
 	return m.publicStorageMatch(f, c.detailed)
 }
 
@@ -89,9 +90,8 @@ func (c storageCandidateMatch) weak() (PageMatch, *weakSelectionEvidence) {
 }
 
 // A Windows request waits until After, then captures native pixels.
-// The validated median interval was about 99 ms, including about 30 ms
-// of native capture. Pace only after the first fresh frame of this click.
-const storageDetailCaptureHold = 69 * time.Millisecond
+// Pace only after the first fresh frame of this click.
+const storageDetailCaptureHold = 40 * time.Millisecond
 
 func pacedStorageDetailRequest(after, previousFresh time.Time) platform.FrameRequest {
 	if !previousFresh.IsZero() {

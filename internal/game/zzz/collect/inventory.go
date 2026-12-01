@@ -41,6 +41,8 @@ type Inventory struct {
 	Matcher Matcher
 	// fastStorageScroll enables regional scroll matching and early confirmation of a proven bottom rebound.
 	fastStorageScroll bool
+	// focusedStorageDetail enables regional pre-click checks and focused detail attribution.
+	focusedStorageDetail bool
 	// RequirePanelRangeProof enables the reset and S effect gates for a
 	// profile with calibrated PanelEvidence.Range. The legacy path can
 	// collect observations with unproven range and partial coverage.
@@ -712,6 +714,8 @@ type inventoryRun struct {
 	// can still show the previous item's stale detail under cloud video
 	// lag, which would otherwise make an identical neighbour look changed.
 	lastDetailFrame platform.Frame
+	// Only a first-attempt transition admission can authorize same-row reuse.
+	preClickAdmissionID uint64
 	// lastScrollEvidence describes the latest verified scroll of this
 	// position; the next admitted observation carries it, then it is
 	// cleared so one viewport transition is not repeated on every item.
@@ -2169,12 +2173,25 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		// The pre-click evidence: the list shows stably with the target
 		// slot occupied (T5 §4.1: 列表仍属于同一范围，目标格位有物品且位置
 		// 可对应). The last admitted frame is already a stable observation
-		// made after the previous action, so it can seed this wait; fresh
-		// frames still have to confirm the current list before the click.
+		// made after the previous action, so it can seed this wait. A
+		// recent, still-current admission can cover the same-row check.
 		preStart := time.Now()
-		pre := run.awaitCheckedFrames(ctx, func(_ platform.Frame, m PageMatch) (bool, error) {
-			return run.positionListVerdict(m) && m.List.Occupied[i], nil
-		}, run.preClickSeed(i), run.preClickFrameMatcher())
+		seed := run.preClickSeed(i)
+		focusedInput := run.inv.focusedStorageDetail && attempt == 0 && seed != nil && run.pacedStorageDetailEnabled(seed.frame) &&
+			run.focusedStorageAnchor(storagePixelMatcher(run.inv.matcher()), seed.frame, i) != nil
+		var pre awaitOutcome
+		if run.canReuseAdmittedPreClick(seed, i, attempt, focusedInput, preStart) {
+			pre = *seed
+			pre.class = awaitStable
+		} else {
+			minimum := run.inv.stableFrames()
+			if focusedInput && minimum == DefaultStableFrames {
+				minimum = 2
+			}
+			pre = run.awaitCheckedFramesWithReader(ctx, func(_ platform.Frame, m PageMatch) (bool, error) {
+				return run.positionListVerdict(m) && m.List.Occupied[i], nil
+			}, seed, run.preClickFrameMatcher(), minimum, run.storagePreClickReader(attempt, focusedInput))
+		}
 		timing.preClick += time.Since(preStart)
 		switch pre.class {
 		case awaitStable:
@@ -2203,6 +2220,7 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		// two while the UI animates; do not turn that transient miss into
 		// a position loss until a bounded fresh observation confirms it.
 		if run.selectionMoved(pre.match) {
+			focusedInput = false
 			expected := run.listMatch.List.Selected
 			log.Printf("youkai: collect: %s: selection moved from slot %d to %d between visits (last frame %d reused=%t, pre-click frame %d reused=%t); waiting for slot %d to return before the click (%s)",
 				target, expected, pre.match.List.Selected,
@@ -2286,11 +2304,16 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 
 		// One short click on the target slot (T5 §4: 再发一次短点击).
 		clickStart := time.Now()
+		var hold time.Duration
+		if focusedInput && preSelected == i-1 {
+			hold = 20 * time.Millisecond
+		}
 		res := run.view.Dispatch(platform.InputOp{
 			Kind:     platform.InputClick,
 			Geometry: run.geo,
 			FrameID:  pre.frame.ID,
 			At:       run.inv.Layout.slotCenter(i),
+			Hold:     hold,
 		})
 		tracePageUnknownInput(run, i, pre.frame.ID, res)
 		if a := run.abTiming; a != nil {
@@ -3091,6 +3114,10 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 	run.lastFrame = out.frame
 	run.lastDetailFrame = out.frame
 	run.selectionTracked = true
+	run.preClickAdmissionID = 0
+	if run.inv.focusedStorageDetail && assoc == AssociationTransition && attempt == 1 && run.lastScrollEvidence == "" {
+		run.preClickAdmissionID = out.frame.ID
+	}
 	run.lastScrollEvidence = ""
 	return nil
 }
@@ -3117,7 +3144,11 @@ func (run *inventoryRun) admissionEvidence(target string, pre platform.Frame, ou
 			target, attempts, pre.ID, ref.slot, ref.row, ref.column, ref.frame.ID, out.frame.ID, out.frame.Geometry)
 	}
 	stability := ""
-	if span := run.inv.detailStableSpan(); span > 0 {
+	span := run.inv.detailStableSpan()
+	if out.focusedStableSpan > 0 {
+		span = out.focusedStableSpan
+	}
+	if span > 0 {
 		stability = fmt.Sprintf(" for at least %s", span)
 	}
 	slotEvidence := ""
@@ -3544,6 +3575,7 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 		a.stage = stage
 	}
 	span := run.inv.detailStableSpan()
+	need := run.inv.stableFrames()
 	out := detailOutcome{lastSelected: -2, preClickAnchor: preClick}
 	const weakSettleWindow = 600 * time.Millisecond
 	weakSettleLimit := deadline.Add(weakSettleWindow)
@@ -3558,7 +3590,27 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 	}
 	var targetBadgeAnchor platform.Frame
 	paced := allowBadgeTransient && revisitCheck == nil && !initial && run.pacedStorageDetailEnabled(preClick)
+	readFrame := run.view.Frame
+	var focus *storageBadgeAnchor
+	var confirmAfter time.Time
+	if capture, ok := run.view.(platform.SparseRegionFramer); run.inv.focusedStorageDetail && paced && ok {
+		m := storagePixelMatcher(run.inv.matcher())
+		if m.L.Image == image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) &&
+			!m.storageEvidence.Empty() && m.storageEvidence.In(preClick.Content) {
+			focus = run.focusedStorageAnchor(m, preClick, target)
+			if focus != nil {
+				readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+					return capture.FrameRegions(ctx, req, m.storageTiles)
+				}
+				confirmAfter = run.lastArrived.Add(focusedDetailFloor)
+			}
+		}
+	}
 	var previousFresh time.Time
+	var previousNative time.Duration
+	var earlySince time.Time
+	var earlyFrames int
+	var quickStable, lineStable bool
 	weakSettleWindowUsed := false
 	after := run.lastArrived
 	var last platform.Frame
@@ -3576,11 +3628,33 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 			return out, nil
 		}
 		fctx, cancel := context.WithDeadline(ctx, deadline)
+		if focus != nil && (out.sawWeakSelection || out.sawBadgeTransient || targetBadgeAnchor.ID != 0) {
+			focus = nil
+			readFrame = run.view.Frame
+			quickStable, lineStable, earlyFrames = false, false, 0
+		}
 		request := platform.FrameRequest{After: after}
 		if paced {
 			request = pacedStorageDetailRequest(after, previousFresh)
 		}
-		f, err := run.storageABReadFrame(fctx, request)
+		if focus != nil {
+			var stableSince time.Time
+			pollSpan, pollFrames := span, runLen
+			if lastSet {
+				stableSince = runStart
+				if quickStable {
+					pollSpan = focusedDetailSpan
+				}
+				if earlyFrames >= need-1 {
+					stableSince, pollSpan, pollFrames = earlySince, earlyDetailSpan, earlyFrames
+				} else if earlyFrames > 0 {
+					// A coarse streak can grow while the stricter streak restarts.
+					pollFrames = earlyFrames
+				}
+			}
+			request = focusedStorageDetailRequest(after, previousFresh, previousNative, stableSince, pollSpan, pollFrames, need)
+		}
+		f, err := run.storageABRead(fctx, request, readFrame)
 		cancel()
 		if err != nil {
 			switch {
@@ -3598,14 +3672,19 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 			tracePageUnknownWaitFault(run, target, f, PageMatch{}, run.geometryChanged(f))
 			return out, nil
 		}
-		if paced && !f.Reused && f.ID > run.newestFrameID && f.ArrivedAt.After(after) {
+		fresh := !f.Reused && f.ID > run.newestFrameID && f.ArrivedAt.After(after)
+		if paced && fresh {
 			previousFresh = f.ArrivedAt
+			previousNative = f.NativeCaptureDuration
 		}
 		sample := run.storageABFrame(f, stage)
 		var candidate storageCandidateMatch
 		if allowBadgeTransient && !initial && revisitCheck == nil {
 			candidate = run.storageCandidate(f)
 			candidate.fastBadges = paced && candidate.matcher != nil
+			if candidate.fastBadges {
+				candidate.anchor = focus
+			}
 			if sample != nil {
 				sample.PacedFastDetail = candidate.fastBadges
 			}
@@ -3831,21 +3910,50 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 			if sample != nil && sample.FreshByGate && (initial || cmp == DetailDifferent) {
 				sample.AttributableCandidate = true
 			}
+			mPixels := candidate.matcher
+			focusedFrame := focus != nil && fresh && mPixels != nil
+			quickFrame := focusedFrame && cmp == DetailDifferent && mPixels.storageDetailLinesReady(f.Image, m.Detail) &&
+				mPixels.CompareDetail(baseline, f) == DetailDifferent
+			lineChanged := focusedFrame && cmp != DetailDifferent && mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
+			samePane := lastSet && run.inv.matcher().CompareDetail(last, f) == DetailSame
+			if samePane && focus != nil {
+				samePane = mPixels != nil && mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) && lineChanged == lineStable
+			}
+			switch {
+			case !quickFrame && !lineChanged:
+				earlyFrames = 0
+			case !samePane || earlyFrames == 0 || !mPixels.storageTextWithin(last.Image, f.Image, 0.25):
+				earlyFrames, earlySince = 1, f.ArrivedAt
+			default:
+				earlyFrames++
+			}
 			if !lastSet {
 				runLen, runStart, last, lastSet = 1, time.Now(), f, true
+				quickStable = quickFrame
 				out.settledNotDifferent = false
-			} else if run.inv.matcher().CompareDetail(last, f) == DetailSame {
+			} else if samePane {
 				runLen++
 				last = f
+				quickStable = quickStable && quickFrame
 			} else {
 				// Another change or an undecidable comparison: restart the
 				// stable run at this frame.
 				runLen, runStart, last = 1, time.Now(), f
+				quickStable = quickFrame
 				out.settledNotDifferent = false
 			}
-			if runLen >= run.inv.stableFrames() && (span <= 0 || time.Since(runStart) >= span) {
+			lineStable = lineChanged
+			acceptSpan := span
+			if quickStable {
+				acceptSpan = min(span, focusedDetailSpan)
+			}
+			now := time.Now()
+			floorReached := !now.Before(confirmAfter)
+			ordinaryStable := runLen >= need && now.Sub(runStart) >= acceptSpan && (!quickStable && !lineStable || floorReached)
+			earlyStable := earlyFrames >= need && f.ArrivedAt.Sub(earlySince) >= earlyDetailSpan && floorReached
+			if ordinaryStable || earlyStable {
 				switch {
-				case initial || cmp == DetailDifferent:
+				case initial || cmp == DetailDifferent || lineStable:
 					if out.sawTargetBadgeTransient {
 						log.Printf("youkai: collect: target badge recheck settled viewport=%d target=%d frame=%d", run.viewport, target, f.ID)
 					}
@@ -3855,6 +3963,11 @@ func (run *inventoryRun) awaitDetailFramesAnchored(ctx context.Context, baseline
 					}
 					out.class = awaitStable
 					out.stable = true
+					if ordinaryStable && acceptSpan < span {
+						out.focusedStableSpan = acceptSpan
+					} else if !ordinaryStable {
+						out.focusedStableSpan = earlyDetailSpan
+					}
 					return out, nil
 				case cmp == DetailSame || cmp == DetailUndecided:
 					// The settled pane is not proven different from the
@@ -5198,6 +5311,7 @@ type detailOutcome struct {
 	settledNotDifferent       bool
 	lastSelected              int
 	stable                    bool
+	focusedStableSpan         time.Duration
 	sawBadgeTransient         bool
 	sawTargetBadgeTransient   bool
 	badgeRecovered            bool
@@ -5248,6 +5362,10 @@ func (run *inventoryRun) awaitCheckedFrame(ctx context.Context, check func(platf
 }
 
 func (run *inventoryRun) awaitCheckedFrames(ctx context.Context, check func(platform.Frame, PageMatch) (bool, error), seed *awaitOutcome, match func(platform.Frame) (PageMatch, error)) awaitOutcome {
+	return run.awaitCheckedFramesWithReader(ctx, check, seed, match, run.inv.stableFrames(), run.view.Frame)
+}
+
+func (run *inventoryRun) awaitCheckedFramesWithReader(ctx context.Context, check func(platform.Frame, PageMatch) (bool, error), seed *awaitOutcome, match func(platform.Frame) (PageMatch, error), minimum int, read func(context.Context, platform.FrameRequest) (platform.Frame, error)) awaitOutcome {
 	deadline := time.Now().Add(run.inv.actionBudget())
 	samples := 0
 	out := awaitOutcome{}
@@ -5273,7 +5391,7 @@ func (run *inventoryRun) awaitCheckedFrames(ctx context.Context, check func(plat
 			return out
 		}
 		fctx, cancel := context.WithDeadline(ctx, deadline)
-		f, err := run.storageABReadFrame(fctx, platform.FrameRequest{After: after})
+		f, err := run.storageABRead(fctx, platform.FrameRequest{After: after}, read)
 		cancel()
 		if err != nil {
 			switch {
@@ -5308,7 +5426,7 @@ func (run *inventoryRun) awaitCheckedFrames(ctx context.Context, check func(plat
 		if ok {
 			out.expected = true
 			samples++
-			if samples >= run.inv.stableFrames() {
+			if samples >= minimum {
 				out.class = awaitStable
 				return out
 			}
