@@ -80,7 +80,22 @@ func (b *bottomReboundProof) observe(f platform.Frame, page PageMatch, sm Scroll
 		return
 	}
 	if still, _ := b.matcher.zeroDisplacementProven(b.before, f); list != nil && still &&
-		slices.Equal(b.list.Occupied, list.Occupied) && slices.Equal(b.list.Positions, list.Positions) {
+		slices.Equal(b.list.Occupied, list.Occupied) {
+		if len(list.Positions) != len(list.Occupied) || len(b.list.Positions) != len(list.Positions) {
+			b.reject(f, "stationary-badge-mismatch")
+			return
+		}
+		if !slices.Equal(b.list.Positions, list.Positions) {
+			for i, occupied := range list.Occupied {
+				pos, before := list.Positions[i], b.list.Positions[i]
+				if (!occupied && pos != before) || (occupied && pos.known() && pos.Position != before.Position) {
+					b.reject(f, "stationary-badge-mismatch")
+					return
+				}
+			}
+			// A badge dropout leaves the existing stillness evidence intact.
+			return
+		}
 		if !f.Reused && f.ID != b.lastFresh && f.ID != b.before.ID {
 			b.lastFresh = f.ID
 			b.freshStill++

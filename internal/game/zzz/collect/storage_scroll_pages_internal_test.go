@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -101,7 +102,7 @@ func TestScrollFastKeepsMatchAndWaitsForMinimumSpan(t *testing.T) {
 	}
 }
 
-func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
+func TestStorageScrollFastBottomConfirmationRequiresReboundProof(t *testing.T) {
 	profile, err := WindowsStorageProfileFor(image.Pt(1920, 1080))
 	if err != nil {
 		t.Fatal(err)
@@ -118,14 +119,19 @@ func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
 	invalid := image.NewRGBA(layout.Content)
 	draw.Draw(invalid, layout.Content, shifted, layout.Content.Min, draw.Src)
 	draw.Draw(invalid, layout.CardPositionRect(35).Add(image.Pt(0, -offset)), image.Black, image.Point{}, draw.Src)
+	dropout := image.NewRGBA(layout.Content)
+	draw.Draw(dropout, layout.Content, before.Image, layout.Content.Min, draw.Src)
+	draw.Draw(dropout, layout.CardPositionRect(35), image.Black, image.Point{}, draw.Src)
 	for _, tc := range []struct {
-		name  string
-		first *image.RGBA
-		early bool
-		times []int
+		name      string
+		first     *image.RGBA
+		early     bool
+		times     []int
+		dropoutAt int
 	}{
 		{name: "verified", first: shifted, early: true},
 		{name: "verified with only two still frames at 1200 ms", first: shifted, early: true, times: []int{100, 400, 1200, 1201, 1300}},
+		{name: "waits past incomplete still frame at 1200 ms", first: shifted, early: true, dropoutAt: 1200, times: []int{100, 400, 900, 1199, 1200, 1300, 1400}},
 		{name: "absent", first: before.Image},
 		{name: "unreadable card in last cell", first: invalid},
 	} {
@@ -148,8 +154,16 @@ func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
 				source := before.Image
 				if i == 0 {
 					source = tc.first
+				} else if ms == tc.dropoutAt {
+					source = dropout
 				}
 				draw.Draw(f.Image, layout.Content, source, layout.Content.Min, draw.Src)
+				if ms == tc.dropoutAt {
+					page := matcher.Match(f)
+					if page.List == nil || !page.List.Occupied[35] || page.List.Positions[35].known() || !matcher.MatchScroll(before, f).Stationary {
+						t.Fatalf("invalid stationary dropout fixture: %s", page.Evidence)
+					}
+				}
 				frames = append(frames, f)
 			}
 			view := &bottomConfirmationView{storageReviewFrames: storageReviewFrames{frames: frames}, now: &now}
@@ -161,7 +175,64 @@ func TestStorageFastBottomConfirmationRequiresReboundProof(t *testing.T) {
 				wantRemaining = 1
 			}
 			if err != nil || !out.stationary || out.bottomReboundVerified != tc.early || len(view.frames) != wantRemaining {
-				t.Fatalf("bottom wait: err=%v rebound verified=%t remaining frames=%d evidence=%s", err, out.bottomReboundVerified, len(view.frames), out.match.Evidence)
+				t.Fatalf("bottom wait: err=%v rebound verified=%t after=%d remaining frames=%d evidence=%s", err, out.bottomReboundVerified, out.after.ID, len(view.frames), out.match.Evidence)
+			}
+			if tc.early && (out.after.ID != frames[len(frames)-2].ID || run.checkLedgerViewport(out.afterMatch) != nil) {
+				t.Fatalf("early bottom wait must return the expected ledger-readable frame, got %d: %s", out.after.ID, out.afterMatch.Evidence)
+			}
+		})
+	}
+}
+
+func TestBottomReboundStationaryBadges(t *testing.T) {
+	layout := StorageLayout()
+	matcher := NewScrollEvidenceMatcher(NewPixelMatcher(layout, StorageCalibration()))
+	before := storageSelectedPatternFrame(layout, 1, 0, 27, 842, 865)
+	baseline := matcher.Match(before)
+	const occupied, empty = 34, 35
+	baseline.List.Occupied[empty] = false
+	baseline.List.Positions[empty] = PositionVerdict{}
+	for _, tc := range []struct {
+		name   string
+		change func([]PositionVerdict) []PositionVerdict
+		reject bool
+	}{
+		{"unreadable", func(p []PositionVerdict) []PositionVerdict { p[occupied] = PositionVerdict{}; return p }, false},
+		{"conflicting", func(p []PositionVerdict) []PositionVerdict { p[occupied] = PositionVerdict{Conflict: true}; return p }, false},
+		{"known wrong", func(p []PositionVerdict) []PositionVerdict { p[occupied] = PositionVerdict{Position: 1}; return p }, true},
+		{"badge in empty slot", func(p []PositionVerdict) []PositionVerdict { p[empty] = PositionVerdict{Position: 1}; return p }, true},
+		{"missing position", func(p []PositionVerdict) []PositionVerdict { return p[:empty] }, true},
+		{"extra position", func(p []PositionVerdict) []PositionVerdict { return append(p, PositionVerdict{}) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proof := bottomReboundProof{matcher: matcher, before: before, list: baseline.List, started: before.ArrivedAt, filter: baseline.Filter.State, seen: true}
+			f := before
+			f.ID = 2
+			f.ArrivedAt = before.ArrivedAt.Add(bottomReboundWindow + time.Millisecond)
+			page := baseline
+			list := *baseline.List
+			list.Positions = tc.change(slices.Clone(list.Positions))
+			page.List = &list
+			stationary := ScrollMatch{Stationary: true}
+			proof.observe(f, page, stationary)
+			if tc.reject {
+				if !proof.invalid || proof.rejected != f.ID || proof.reason != "stationary-badge-mismatch" {
+					t.Fatalf("want immediate stationary badge rejection, got frame=%d reason=%q", proof.rejected, proof.reason)
+				}
+				return
+			}
+			if proof.invalid || proof.freshStill != 0 {
+				t.Fatalf("dropout should leave proof pending, got reason=%q still=%d", proof.reason, proof.freshStill)
+			}
+			f.ID++
+			proof.observe(f, baseline, stationary)
+			if proof.verified() || proof.freshStill != 1 {
+				t.Fatalf("want one fresh complete frame, got still=%d", proof.freshStill)
+			}
+			f.ID++
+			proof.observe(f, baseline, stationary)
+			if !proof.verified() || proof.freshStill != 2 {
+				t.Fatalf("want verified rebound after two fresh complete frames, got reason=%q still=%d", proof.reason, proof.freshStill)
 			}
 		})
 	}
