@@ -2188,8 +2188,36 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 			if focusedInput && minimum == DefaultStableFrames {
 				minimum = 2
 			}
-			pre = run.awaitCheckedFramesWithReader(ctx, func(_ platform.Frame, m PageMatch) (bool, error) {
-				return run.positionListVerdict(m) && m.List.Occupied[i], nil
+			checkStorageBadges := run.inv.fullScope() && run.storageDetailRecoveryEnabled() && run.ledger != nil &&
+				run.rangeProof.Verified && run.filterActive
+			waitingForBadges := false
+			pre = run.awaitCheckedFramesWithReader(ctx, func(f platform.Frame, m PageMatch) (bool, error) {
+				if !run.positionListVerdict(m) {
+					return false, nil
+				}
+				if checkStorageBadges {
+					if !run.ledger.agreesWith(m.List.Occupied) {
+						return false, run.checkLedgerViewport(m)
+					}
+					cells := run.ledger.visible()
+					unreadable := false
+					for slot, pos := range m.List.Positions {
+						if !m.List.Occupied[slot] {
+							continue
+						}
+						if !pos.known() {
+							unreadable = true
+						} else if pos.Position != cells[slot].Position {
+							return false, run.checkLedgerViewport(m)
+						}
+					}
+					// After a dropout, only a fresh readable frame can restart the streak.
+					waitingForBadges = unreadable || (waitingForBadges && f.Reused)
+					if waitingForBadges {
+						return false, nil
+					}
+				}
+				return m.List.Occupied[i], nil
 			}, seed, run.preClickFrameMatcher(), minimum, run.storagePreClickReader(attempt, focusedInput))
 		}
 		timing.preClick += time.Since(preStart)
@@ -3483,7 +3511,7 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor p
 		}
 	}
 	if targetUnconfirmed {
-		if len(conflictingSlots) != 0 || len(unconfirmedSlots) > maxTargetRecheckOtherUnconfirmed {
+		if len(unconfirmedSlots)+len(conflictingSlots) > maxTargetRecheckOtherUnconfirmed {
 			fault := scan.NewFault(CodePositionLost, fmt.Errorf(
 				"collect: frame %d failed the non-target badge check while rechecking target %d: unconfirmedSlots=%v conflictingSlots=%v",
 				f.ID, target, unconfirmedSlots, conflictingSlots))
@@ -5236,7 +5264,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			verdict, stillOnly = waitVerdictUndecided, false
 		}
 		if run.inv.fastStorageScroll && confirmEnd && !actionConflict && !haveCandidate &&
-			verdict == waitVerdictStationary && rebound.verified() && rebound.freshStill >= 3 {
+			verdict == waitVerdictStationary && rebound.verified() && rebound.freshStill >= 3 && completeBadges(m.List) {
 			if elapsed := run.inv.scrollNow().Sub(waitStart); elapsed >= 1200*time.Millisecond {
 				log.Printf("youkai: collect: boundary short bottom wait_ms=%d", elapsed.Milliseconds())
 				return finish()

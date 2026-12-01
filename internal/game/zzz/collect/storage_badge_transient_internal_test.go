@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/LoTwT/youkai/internal/platform"
+	"github.com/LoTwT/youkai/internal/platform/platformfake"
 	"github.com/LoTwT/youkai/internal/scan"
 )
 
@@ -238,7 +240,7 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 		badge                   PositionVerdict
 		otherUnreadable         []int
 		otherVerdicts           map[int]PositionVerdict
-		keepOtherUnreadable     bool
+		unrecoveredSlot         int
 		moved, reuseFrom        uint64
 		wantFault, wantDeadline bool
 		wantDiagnostic          string
@@ -251,12 +253,15 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 		{name: "wrong digit", badge: PositionVerdict{Position: 2}, wantFault: true},
 		{name: "reused dropout", reuseFrom: 2, wantFault: true},
 		{name: "reused recovery", reuseFrom: 4, wantDeadline: true},
-		{name: "reused recovery with additional dropouts", otherUnreadable: []int{4, 11, 18}, reuseFrom: 4, wantDeadline: true},
-		{name: "non-target badge never recovers", otherUnreadable: []int{4, 11, 18}, keepOtherUnreadable: true, wantDeadline: true},
-		{name: "non-target conflict", otherUnreadable: []int{4}, otherVerdicts: map[int]PositionVerdict{11: {Conflict: true}}, wantFault: true,
-			wantDiagnostic: "unconfirmedSlots=[4] conflictingSlots=[11]"},
+		{name: "reused recovery with additional unreadable badges", otherUnreadable: []int{4, 11, 18}, reuseFrom: 4, wantDeadline: true},
+		{name: "reused recovery after mixed dropouts", otherUnreadable: []int{4, 18}, otherVerdicts: map[int]PositionVerdict{11: {Conflict: true}}, reuseFrom: 4, wantDeadline: true},
+		{name: "unreadable non-target badge never recovers", otherUnreadable: []int{4, 11, 18}, unrecoveredSlot: 4, wantDeadline: true},
+		{name: "non-target conflict never recovers", otherVerdicts: map[int]PositionVerdict{11: {Conflict: true}}, unrecoveredSlot: 11, wantDeadline: true},
+		{name: "mixed non-target dropouts at cap", otherUnreadable: []int{4, 18}, otherVerdicts: map[int]PositionVerdict{11: {Conflict: true}}},
 		{name: "too many unreadable non-target badges", otherUnreadable: []int{4, 11, 18, 25}, wantFault: true,
 			wantDiagnostic: "unconfirmedSlots=[4 11 18 25] conflictingSlots=[]"},
+		{name: "too many mixed non-target dropouts", otherUnreadable: []int{4, 18}, otherVerdicts: map[int]PositionVerdict{11: {Conflict: true}, 25: {Conflict: true}}, wantFault: true,
+			wantDiagnostic: "unconfirmedSlots=[4 18] conflictingSlots=[11 25]"},
 		{name: "non-target contradiction", otherUnreadable: []int{4}, otherVerdicts: map[int]PositionVerdict{11: {Position: 2}}, wantFault: true,
 			wantDiagnostic: "non-target cell 11 says slot 2 while the ledger says 6"},
 	} {
@@ -289,11 +294,14 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 				transition.Detail = nil
 			}
 			recovery := strong
-			if tc.keepOtherUnreadable {
+			if tc.unrecoveredSlot != 0 {
 				list := *strong.List
 				list.Positions = slices.Clone(strong.List.Positions)
-				list.Positions[tc.otherUnreadable[0]] = PositionVerdict{}
+				list.Positions[tc.unrecoveredSlot] = dropoutList.Positions[tc.unrecoveredSlot]
 				recovery.List = &list
+				transitionList := *transition.List
+				transitionList.Positions = list.Positions
+				transition.List = &transitionList
 			}
 			baseline := weakSelectionFrame(1, l)
 			frames := make([]platform.Frame, 0, 4)
@@ -335,11 +343,109 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 				return
 			}
 			if out.class != awaitStable || out.frame.ID != 5 || out.frame.Reused ||
-				out.match.List.Positions[target] != (PositionVerdict{Position: 1}) ||
+				!slices.Equal(out.match.List.Positions, strong.List.Positions) || out.match.List.Selected != target ||
 				out.match.Detail.Position != (PositionVerdict{Position: 1}) {
 				t.Fatalf("want fresh stable target on frame 5, got class=%v frame=%d", out.class, out.frame.ID)
 			}
 		})
+	}
+}
+
+func TestStorageBadgePreClickWait(t *testing.T) {
+	const target, previous, other = 9, 8, 4
+	for _, tc := range []struct {
+		name          string
+		badge         PositionVerdict
+		missingTarget bool
+		wrongBadge    bool
+		wantFault     bool
+	}{
+		{name: "unreadable badge"},
+		{name: "conflicting badge", badge: PositionVerdict{Conflict: true}},
+		{name: "known wrong badge alongside unreadable badge", wrongBadge: true, wantFault: true},
+		{name: "missing target", missingTarget: true, wantFault: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, occupied, positions, detail := weakSelectionFixture(target)
+			baseline := detail
+			list, previousDetail := *detail.List, *detail.Detail
+			list.Selected = previous
+			previousDetail.Position = list.Positions[previous]
+			baseline.List, baseline.Detail = &list, &previousDetail
+			dropout := baseline
+			dropoutList := list
+			dropoutList.Positions = slices.Clone(list.Positions)
+			dropoutList.Positions[other] = tc.badge
+			if tc.wrongBadge {
+				dropoutList.Positions[other+1] = PositionVerdict{Position: 1}
+			}
+			if tc.missingTarget {
+				dropoutList.Occupied = slices.Clone(list.Occupied)
+				dropoutList.Occupied[target] = false
+			}
+			dropout.List = &dropoutList
+
+			seed := weakSelectionFrame(1, l)
+			frames := make([]platform.Frame, 0, 6)
+			for id := uint64(2); id <= 7; id++ {
+				f := weakSelectionFrame(id, l)
+				f.ArrivedAt = seed.ArrivedAt.Add(time.Duration(id-1) * time.Millisecond)
+				f.Reused = id == 3
+				frames = append(frames, f)
+			}
+			pages := map[uint64]PageMatch{1: baseline, 2: dropout, 3: baseline, 4: baseline, 5: baseline, 6: detail, 7: detail}
+			run := weakSelectionRun(t, l, occupied, positions, pages, frames, target)
+			run.lastFrame, run.listMatch = seed, baseline
+			view := run.view.(*weakSelectionView)
+			var clicks []platform.InputOp
+			run.view = &platformfake.Session{ObserveFn: view.Observe, FrameFn: view.Frame, DispatchFn: func(op platform.InputOp) platform.InputResult {
+				clicks = append(clicks, op)
+				return platform.InputResult{Status: platform.InputPosted}
+			}}
+			err := runScriptedSession(t, run, func(ctx context.Context, r *inventoryRun) error { return r.visitSlot(ctx, target) })
+			if tc.wantFault {
+				var fault *scan.FaultError
+				if !errors.As(err, &fault) || fault.Code != CodePositionLost || view.next != 1 || len(clicks) != 0 {
+					t.Fatalf("want immediate positionLost without clicking, got err=%v reads=%d clicks=%d", err, view.next, len(clicks))
+				}
+				return
+			}
+			cell := run.ledger.visible()[target]
+			if err != nil || len(clicks) != 1 || clicks[0].FrameID != 5 || cell.State != slotAdmitted || cell.ResolvedFrameID != 7 {
+				t.Fatalf("want click on fresh frame 5 and admission on frame 7, got err=%v clicks=%+v ledger=%+v", err, clicks, cell)
+			}
+		})
+	}
+}
+
+func TestStorageBadgePreClickVerifiedPartitionStaysStrict(t *testing.T) {
+	const target, missingBadge = 9, 4
+	l := StorageLayout()
+	m := NewScrollEvidenceMatcher(NewPixelMatcher(l, StorageCalibration()))
+	m.storagePartitions = 1 << (3 - 1)
+	baseline := storageReviewPixelFrame(l, 1, 10, 300, 323)
+	baseline.ArrivedAt = time.Now()
+	dropout := storageReviewPixelFrame(l, 2, 10, 300, 323)
+	dropout.ArrivedAt = baseline.ArrivedAt.Add(time.Millisecond)
+	draw.Draw(dropout.Image, l.CardPositionRect(missingBadge), image.Black, image.Point{}, draw.Src)
+	page := m.Match(dropout)
+	if page.List == nil || !page.List.Occupied[missingBadge] || page.List.Positions[missingBadge].known() {
+		t.Fatalf("invalid partition dropout fixture: %s", page.Evidence)
+	}
+	view := &weakSelectionView{frames: []platform.Frame{dropout}}
+	run := &inventoryRun{
+		inv: &Inventory{Layout: l, Matcher: m, positions: []int{3}, StableFrames: 2}, view: view,
+		geo: 1, position: 3, filterActive: true, rangeProof: positionRange{Verified: true},
+		lastFrame: baseline, listMatch: m.Match(baseline),
+	}
+	run.ledger = run.newStorageLedger(run.listMatch, baseline.ID)
+	if !run.storageDetailRecoveryEnabled() || run.ledger == nil || run.checkLedgerViewport(run.listMatch) != nil {
+		t.Fatal("fixture needs a verified partition eligible for detail recovery and a readable baseline")
+	}
+	err := runScriptedSession(t, run, func(ctx context.Context, r *inventoryRun) error { return r.visitSlot(ctx, target) })
+	var fault *scan.FaultError
+	if !errors.As(err, &fault) || fault.Code != CodePositionLost || !strings.Contains(err.Error(), "slot ledger") {
+		t.Fatalf("want immediate partition ledger fault, got %v", err)
 	}
 }
 
