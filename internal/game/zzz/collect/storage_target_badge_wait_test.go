@@ -42,14 +42,15 @@ func (m targetBadgeWaitMatcher) ThumbEdges(platform.Frame) (int, int, bool) {
 
 func TestStorageTargetBadgeWaitRequiresFreshStableRecovery(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		verdicts   map[uint64]PositionVerdict
-		reused     bool
-		moved      uint64
-		wantStable bool
-		wantFault  bool
+		name      string
+		verdicts  map[uint64]PositionVerdict
+		reused    bool
+		moved     uint64
+		wantFrame uint64
+		wantFault bool
 	}{
-		{name: "verified new frames", verdicts: map[uint64]PositionVerdict{3: {}}, wantStable: true},
+		{name: "verified new frames", verdicts: map[uint64]PositionVerdict{3: {}}, wantFrame: 6},
+		{name: "dropout before verified target detail", verdicts: map[uint64]PositionVerdict{2: {}}, wantFrame: 5},
 		{name: "timeout", verdicts: map[uint64]PositionVerdict{3: {}, 4: {}, 5: {}, 6: {}}},
 		{name: "reused recovery", verdicts: map[uint64]PositionVerdict{3: {}}, reused: true},
 		{name: "conflicting target", verdicts: map[uint64]PositionVerdict{3: {Conflict: true}}, wantFault: true},
@@ -73,6 +74,7 @@ func TestStorageTargetBadgeWaitRequiresFreshStableRecovery(t *testing.T) {
 			matcher := run.inv.Matcher.(pageUnknownTestMatcher)
 			run.inv.Matcher = targetBadgeWaitMatcher{pageUnknownTestMatcher: matcher, verdicts: tc.verdicts, moved: tc.moved}
 			base := pageUnknownTestBaseline()
+			base.ArrivedAt = start.Add(-time.Millisecond)
 			out, fault := run.awaitNormalTargetDetail(context.Background(), base, nil, target)
 			if tc.wantFault {
 				if code := faultDiagnosticCode(fault); code != "positionLost" {
@@ -86,9 +88,10 @@ func TestStorageTargetBadgeWaitRequiresFreshStableRecovery(t *testing.T) {
 			if !out.sawTargetBadgeTransient {
 				t.Fatal("missing bounded target badge recheck")
 			}
-			if tc.wantStable {
-				if out.class != awaitStable || out.frame.ID != 6 || out.frame.Reused || out.match.List.Positions[target].Position != 1 {
-					t.Fatalf("admission frame %d class %v", out.frame.ID, out.class)
+			if tc.wantFrame != 0 {
+				if out.class != awaitStable || out.frame.ID != tc.wantFrame || out.frame.Reused ||
+					out.match.List.Positions[target].Position != 1 || out.match.Detail.Position != (PositionVerdict{Position: 1}) {
+					t.Fatalf("admission frame %d class %v, want stable frame %d", out.frame.ID, out.class, tc.wantFrame)
 				}
 			} else if out.class != awaitDeadline {
 				t.Fatalf("unproven result class=%v, want deadline", out.class)

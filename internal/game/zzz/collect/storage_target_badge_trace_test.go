@@ -23,7 +23,7 @@ func TestTargetBadgeFaultRetainsExactFrame(t *testing.T) {
 	}
 	last := frames[2]
 	m.List.Positions[target] = PositionVerdict{Conflict: true}
-	_, _, _, fault := run.storageBadgeDisposition(last, platform.Frame{}, nil, m, target, true, true, platform.Frame{})
+	_, _, _, fault := run.storageBadgeDisposition(last, platform.Frame{}, nil, m, target, true, true)
 	if code := faultDiagnosticCode(fault); code != string(CodePositionLost) {
 		t.Fatalf("fault code = %q, want positionLost", code)
 	}

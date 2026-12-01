@@ -954,6 +954,19 @@ func (m *ScrollEvidenceMatcher) zeroShiftMovement(before, after platform.Frame) 
 	return false, fmt.Sprintf("frames %d → %d: no observable movement counter-evidence", before.ID, after.ID)
 }
 
+// detailViewportSameAcrossSelection uses the same normalized stillness gates
+// as scroll proof, with both selection borders masked and exact thumb edges.
+func (m *ScrollEvidenceMatcher) detailViewportSameAcrossSelection(before, after platform.Frame, previous, target int) (bool, string) {
+	bs, be, bok := m.thumbSegment(before.Image)
+	as, ae, aok := m.thumbSegment(after.Image)
+	if !bok || !aok || bs != as || be != ae {
+		return false, fmt.Sprintf("scrollbar thumb changed or unreadable (%d..%d -> %d..%d)", bs, be, as, ae)
+	}
+	mask := []image.Rectangle{m.L.BorderRect(previous), m.L.BorderRect(target)}
+	cand, comp, still := m.stationaryEvidence(m.rowCorrelations(before.Image, after.Image, mask))
+	return still, fmt.Sprintf("zero-shift correlation %.3f, runner-up gap %.3f, info std %.1f across the selected-card change", cand.ncc, comp.gap, cand.std)
+}
+
 // thumbFullSlack is how far a thumb may fall short of the track's full
 // length and still count as filling it. A genuinely full thumb spans the
 // whole track (a list with nothing below the viewport); the slack only

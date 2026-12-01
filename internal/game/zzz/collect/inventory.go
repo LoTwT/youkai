@@ -3217,6 +3217,25 @@ func (run *inventoryRun) detailViewportSameWithSingleEdge(before, after platform
 	return true, sm.Evidence
 }
 
+// A click can select another card while the viewport remains still. The
+// scroll matcher treats that border change as movement or a conflict, so
+// recovery across the click needs its own selection-independent proof.
+func (run *inventoryRun) targetBadgeViewportSame(before, after platform.Frame, target int) (bool, string) {
+	stable, why := run.detailViewportSame(before, after)
+	if stable || before.ID == 0 || after.ID == 0 || before.Geometry != after.Geometry || before.Content != after.Content {
+		return stable, why
+	}
+	matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher)
+	if !ok || !matcher.valid || !matcher.frameFits(before) || !matcher.frameFits(after) {
+		return false, why
+	}
+	previous := matcher.selectionAnchor(before.Image)
+	if previous < 0 || previous == target || matcher.selectionAnchor(after.Image) != target {
+		return false, why
+	}
+	return matcher.detailViewportSameAcrossSelection(before, after, previous, target)
+}
+
 // storageWeakSelectionPending accepts one private matcher weak-selection hint
 // only in the normal target detail wait. The public matcher still reports the
 // same PageUnknown/List=nil as v8. A copied probe, with the prior target
@@ -3260,10 +3279,10 @@ func (run *inventoryRun) storageWeakSelectionPending(f platform.Frame, baseline 
 	list.weakSelection = nil
 	probe.List = &list
 	verifiedTarget := platform.Frame{}
-	if !incompleteAnchor && run.inv.fullScope() && out.preClickAnchor.ID != 0 && !out.preClickAnchor.Reused {
+	if !incompleteAnchor && out.sawTargetDetail && run.inv.fullScope() && out.preClickAnchor.ID != 0 && !out.preClickAnchor.Reused {
 		verifiedTarget = anchor
 	}
-	unconfirmed, ready, detailDeferred, err := run.storageBadgeDisposition(f, baseline, baselineDetail, probe, target, true, out.sawTargetDetail, verifiedTarget)
+	unconfirmed, ready, detailDeferred, err := run.storageBadgeDisposition(f, verifiedTarget, baselineDetail, probe, target, true, out.sawTargetDetail)
 	if err != nil {
 		tracePageUnknownTerminal(run, f, detailed, target, err, "weak-selection-probe")
 		return false, false, err
@@ -3371,22 +3390,25 @@ func unknownOnlyBadgeCount(list ListEvidence) int {
 
 // storageTargetBadgeMayWait permits only the observed full-scan 1-badge dropout.
 // It provides no position verdict and never writes the ledger.
-func (run *inventoryRun) storageTargetBadgeMayWait(before, f platform.Frame, m PageMatch, target, expected int) bool {
-	if !run.inv.fullScope() || expected != 1 || f.Reused || before.ID == 0 ||
-		f.ID <= before.ID || !f.ArrivedAt.After(before.ArrivedAt) || m.List.Selected != target {
+func (run *inventoryRun) storageTargetBadgeMayWait(anchor, f platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target int, seenTarget, seenTargetDetail bool) bool {
+	if !run.inv.fullScope() || f.Reused || anchor.ID == 0 || f.ID <= anchor.ID ||
+		!f.ArrivedAt.After(anchor.ArrivedAt) || (seenTarget && m.List.Selected != target) {
 		return false
 	}
-	badge := m.List.Positions[target]
-	if badge.Position != 0 || badge.Conflict || m.Detail == nil ||
-		m.Detail.Position != (PositionVerdict{Position: expected}) ||
-		m.Detail.Quality != QualityS || m.Detail.Substats == 0 {
+	if seenTargetDetail {
+		if m.Detail == nil || m.Detail.Position != (PositionVerdict{Position: 1}) ||
+			m.Detail.Quality != QualityS || m.Detail.Substats == 0 {
+			return false
+		}
+	} else if m.Detail != nil && m.Detail.Position.known() && m.Detail.Position.Position != 1 &&
+		(baselineDetail == nil || m.Detail.Position != baselineDetail.Position) {
 		return false
 	}
-	stable, _ := run.detailViewportSame(before, f)
+	stable, _ := run.targetBadgeViewportSame(anchor, f, target)
 	return stable
 }
 
-func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, baseline platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target int, seenTarget, seenTargetDetail bool, verifiedTarget platform.Frame) (unconfirmed, ready, detailDeferred bool, err error) {
+func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target int, seenTarget, seenTargetDetail bool) (unconfirmed, ready, detailDeferred bool, err error) {
 	if run.inv == nil || !run.storageDetailRecoveryEnabled() || !run.rangeProof.Verified || run.ledger == nil ||
 		!run.filterActive || f.Geometry != run.geo {
 		return false, false, false, nil
@@ -3412,11 +3434,16 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, baseline plat
 	}
 	targetCell := cells[target]
 	targetPos := m.List.Positions[target]
-	targetUnconfirmed := targetCell.State != "" && !targetPos.known() &&
-		seenTargetDetail && run.storageTargetBadgeMayWait(verifiedTarget, f, m, target, targetCell.Position)
+	targetUnconfirmed := targetCell.State != "" && targetCell.Position == 1 && targetPos == (PositionVerdict{}) &&
+		run.storageTargetBadgeMayWait(badgeAnchor, f, baselineDetail, m, target, seenTarget, seenTargetDetail)
 	if !targetUnconfirmed && (targetCell.State == "" || !targetPos.known() || targetPos.Position != targetCell.Position) {
+		var detailPos PositionVerdict
+		if m.Detail != nil {
+			detailPos = m.Detail.Position
+		}
 		fault := scan.NewFault(CodePositionLost, fmt.Errorf(
-			"collect: target %d lost its confirmed card badge during detail recovery", target))
+			"collect: target %d lost its confirmed card badge during detail recovery: frame=%d expected=%d got=%+v selected=%d seen_target=%t seen_detail=%t detail_pos=%+v",
+			target, f.ID, targetCell.Position, targetPos, m.List.Selected, seenTarget, seenTargetDetail, detailPos))
 		tracePageUnknownTargetBadgeFault(run, f, m, target, fault)
 		return false, false, false, fault
 	}
@@ -3461,8 +3488,7 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, baseline plat
 		switch {
 		case m.Detail.Position.Conflict, !m.Detail.Position.known():
 			// A transition can briefly expose an unreadable/old detail
-			// badge. It is not a target frame and must not start badge
-			// recovery; the ordinary detail wait continues.
+			// badge. Continue waiting for the detail to become attributable.
 			detailDeferred = true
 		case m.Detail.Position.Position == targetPos.Position:
 			detailReady = true
@@ -3505,7 +3531,7 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, baseline plat
 // tests: it reports only the skippable unconfirmed state, never a known
 // contradiction.
 func (run *inventoryRun) storageBadgeTransientFrame(f platform.Frame, m PageMatch, target int) bool {
-	unconfirmed, _, deferred, err := run.storageBadgeDisposition(f, platform.Frame{}, nil, m, target, false, false, platform.Frame{})
+	unconfirmed, _, deferred, err := run.storageBadgeDisposition(f, platform.Frame{}, nil, m, target, false, false)
 	return err == nil && unconfirmed && !deferred
 }
 
@@ -3705,13 +3731,13 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 		if allowBadgeTransient && !initial && revisitCheck == nil {
 			tracePageUnknownObserve(run, f, m, target, out)
 			if targetBadgeAnchor.ID != 0 {
-				if stable, why := run.detailViewportSame(targetBadgeAnchor, f); !stable {
+				if stable, why := run.targetBadgeViewportSame(targetBadgeAnchor, f, target); !stable {
 					fault := scan.NewFault(CodePositionLost, fmt.Errorf(
 						"collect: frame %d changed the target viewport during badge recheck: %s", f.ID, why))
 					tracePageUnknownTargetBadgeFault(run, f, m, target, fault)
 					return out, fault
 				}
-				if m.Page != PageUnknown && (m.Page != PageDriveStorage || m.List == nil || m.List.Selected != target) {
+				if m.Page != PageUnknown && (m.Page != PageDriveStorage || m.List == nil || (out.sawTarget && m.List.Selected != target)) {
 					fault := scan.NewFault(CodePositionLost, fmt.Errorf("collect: frame %d lost the selected target during badge recheck", f.ID))
 					tracePageUnknownTargetBadgeFault(run, f, m, target, fault)
 					return out, fault
@@ -3776,7 +3802,14 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				out.sawTarget = true
 				out.lastSelected = target
 			}
-			unconfirmed, ready, deferred, err := run.storageBadgeDisposition(f, baseline, baselineDetail, m, target, out.sawTarget, out.sawTargetDetail, out.lastVerifiedFrame)
+			badgeAnchor := targetBadgeAnchor
+			if badgeAnchor.ID == 0 {
+				badgeAnchor = out.lastVerifiedFrame
+				if badgeAnchor.ID == 0 {
+					badgeAnchor = baseline
+				}
+			}
+			unconfirmed, ready, deferred, err := run.storageBadgeDisposition(f, badgeAnchor, baselineDetail, m, target, out.sawTarget, out.sawTargetDetail)
 			if err != nil {
 				tracePageUnknownWaitFault(run, target, f, m, err)
 				tracePageUnknownReject(run, f, m, target, err)
@@ -3810,7 +3843,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			}
 			if unconfirmed {
 				if !m.List.Positions[target].known() && targetBadgeAnchor.ID == 0 {
-					targetBadgeAnchor = out.lastVerifiedFrame
+					targetBadgeAnchor = badgeAnchor
 					out.sawTargetBadgeTransient = true
 					log.Printf("youkai: collect: target badge recheck pending viewport=%d target=%d anchor=%d frame=%d", run.viewport, target, targetBadgeAnchor.ID, f.ID)
 				}
@@ -3840,9 +3873,9 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				// The transient state and the validation remain active for
 				// the rest of this detail wait. A correct frame only records
 				// that badges are currently recovered; it does not disable
-				// checks for later frames. Reused frames never prove this
-				// recovery.
-				if f.Reused {
+				// checks for later frames. Target badge recovery requires
+				// independently fresh stability samples.
+				if f.Reused || (out.sawTargetBadgeTransient && !fresh) {
 					runLen, lastSet = 0, false
 					out.settledNotDifferent = false
 					continue
@@ -4628,13 +4661,26 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 		return true
 	}
 	knownBadges := map[int]int{}
-	recordBadges := func(rows int, m PageMatch) bool {
+	if actionBeforeMatch.List != nil {
+		for i, p := range actionBeforeMatch.List.Positions {
+			if p.known() {
+				knownBadges[i] = p.Position
+			}
+		}
+	}
+	type badgeObservation struct {
+		rows, position int
+		frameID        uint64
+	}
+	pendingBadges := map[int]badgeObservation{}
+	recordBadges := func(rows int, f platform.Frame, m PageMatch) bool {
 		if m.List == nil {
 			return false
 		}
-		// An incomplete view can contradict an established badge, but a
-		// transient misread must not establish a newly exposed badge.
-		complete := completeBadges(m.List)
+		// Incomplete and reused frames may contradict established badges.
+		// A new badge needs two fresh readings at the same offset, even
+		// when one frame was independently localized by both comparisons.
+		canCorroborate := !f.Reused && f.ID > before.ID && completeBadges(m.List)
 		for i := range m.List.Positions {
 			p := m.List.Positions[i]
 			if !p.known() {
@@ -4647,14 +4693,21 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 				}
 				continue
 			}
-			if complete {
+			previous := pendingBadges[absolute]
+			if !canCorroborate || f.ID <= previous.frameID {
+				continue
+			}
+			if previous.frameID != 0 && previous.rows == rows && previous.position == p.Position {
 				knownBadges[absolute] = p.Position
+				delete(pendingBadges, absolute)
+			} else {
+				pendingBadges[absolute] = badgeObservation{rows: rows, position: p.Position, frameID: f.ID}
 			}
 		}
 		return false
 	}
-	observeFrame := func(rows int, rowsKnown bool, m PageMatch) bool {
-		if rowsKnown && recordBadges(rows, m) {
+	observeFrame := func(rows int, rowsKnown bool, f platform.Frame, m PageMatch) bool {
+		if rowsKnown && recordBadges(rows, f, m) {
 			return true
 		}
 		if m.List == nil {
@@ -4685,20 +4738,19 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 		}
 		return false
 	}
-	if storageAction {
-		_ = observeFrame(0, true, actionBeforeMatch)
-	}
 	actionConflict := false
 	var (
-		candidate       platform.Frame
-		candidateMatch  PageMatch
-		candidateScroll ScrollMatch
-		haveCandidate   bool
-		bottomMissFrame uint64
-		verdict         = waitVerdictNone
-		stillOnly       = true
+		candidate             platform.Frame
+		candidateMatch        PageMatch
+		candidateScroll       ScrollMatch
+		haveCandidate         bool
+		candidateBadgeChanged bool
+		bottomMissFrame       uint64
+		verdict               = waitVerdictNone
+		stillOnly             = true
 	)
 	pinCandidate := func(f platform.Frame, m PageMatch) {
+		candidateBadgeChanged = false
 		trace.pinCandidate(f)
 		if pages != nil {
 			pages.candidate = scrollPageSample{frame: f, page: m}
@@ -4806,7 +4858,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 						directRows, directKnown = 0, true
 					}
 				}
-				if observeFrame(directRows, directKnown, m) {
+				if observeFrame(directRows, directKnown, f, m) {
 					actionConflict = true
 					haveCandidate = false
 					out.match = ScrollMatch{
@@ -4883,7 +4935,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 						}
 						verdict, stillOnly = waitVerdictUndecided, false
 						settleStreak = 0
-					case observeFrame(rows, true, m):
+					case observeFrame(rows, true, f, m):
 						actionConflict = true
 						haveCandidate = false
 						out.match = ScrollMatch{
@@ -4987,11 +5039,22 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			continue
 		}
 		if haveCandidate {
+			if storageAction && candidateStill && !candidateBadgeChanged {
+				// List geometry can be still while an uncorroborated badge
+				// changes. Require a new displacement candidate in that case.
+				for i, badge := range m.List.Positions {
+					previous := candidateMatch.List.Positions[i]
+					if badge.known() && previous.known() && badge.Position != previous.Position {
+						candidateBadgeChanged = true
+						break
+					}
+				}
+			}
 			// A settling confirmation must be proof the list stayed at the
 			// candidate, not merely a Stationary verdict: on repeated rows a
 			// still-moving list can keep the zero-shift MAD low, and accepting
 			// that would commit a stale offset while the scene has moved on.
-			if candidateStill {
+			if candidateStill && !candidateBadgeChanged {
 				if storageAction && !completeBadges(candidateMatch.List) {
 					// A geometric candidate may have unreadable badges. Before
 					// committing it, require a complete fresh view that also
@@ -5061,8 +5124,8 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			}
 			switch {
 			case total.Displaced && len(total.Matches) > 0:
-				// The list moved further: the latest total displacement is
-				// the candidate, still uncommitted until it settles.
+				// Use the latest independently proven displacement, still
+				// uncommitted until it settles.
 				candidate, candidateMatch, candidateScroll = f, m, total
 				bottomMissFrame = 0
 				pinCandidate(f, m)
