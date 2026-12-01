@@ -236,6 +236,10 @@ func storageSettleRun(l Layout, m *ScrollEvidenceMatcher, before platform.Frame,
 		inv: &Inventory{
 			Layout: l, Matcher: m, ScrollBudget: 2 * time.Second,
 			ScrollTiming: &ScrollTiming{MotionStartBudget: time.Second, SettleBudget: time.Second, SettleObservations: 2},
+			// The scripted view ends the wait after its last frame. Let
+			// the fixture's timestamps decide outcomes rather than CPU
+			// time spent by the pixel matcher under the race detector.
+			ScrollNow: func() time.Time { return now },
 		},
 		view: &storageReviewFrames{frames: frames},
 	}
