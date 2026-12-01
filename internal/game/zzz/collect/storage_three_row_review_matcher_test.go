@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/LoTwT/youkai/internal/platform"
 	"github.com/LoTwT/youkai/internal/platform/platformfake"
@@ -75,7 +76,11 @@ func TestReviewThreeRowRealMatcherBottomMovedThenReturned(t *testing.T) {
 			return platform.InputResult{Status: platform.InputPosted}
 		},
 	}
-	err := runScriptedSession(t, run, func(ctx context.Context, run *inventoryRun) error { return run.confirmBottomStep(ctx) })
+	// The scripted clock leaves the whole sequence available to the matcher.
+	// Allow the instrumented pixel checks to finish before the test watchdog.
+	err := runScriptedSessionTimeout(t, run, func(ctx context.Context, run *inventoryRun) error {
+		return run.confirmBottomStep(ctx)
+	}, 30*time.Second)
 	if len(inputs) != 1 || inputs[0].Kind != platform.InputScroll || inputs[0].WheelSteps != -1 {
 		t.Fatalf("expected sole -1 confirmation, got %+v", inputs)
 	}
