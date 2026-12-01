@@ -957,6 +957,11 @@ func (m *ScrollEvidenceMatcher) zeroShiftMovement(before, after platform.Frame) 
 // detailViewportSameAcrossSelection uses the same normalized stillness gates
 // as scroll proof, with both selection borders masked and exact thumb edges.
 func (m *ScrollEvidenceMatcher) detailViewportSameAcrossSelection(before, after platform.Frame, previous, target int) (bool, string) {
+	if m == nil || m.PixelMatcher == nil || !m.valid ||
+		!m.frameFits(before) || !m.frameFits(after) ||
+		previous < 0 || previous >= len(m.L.Slots) || target < 0 || target >= len(m.L.Slots) {
+		return false, "invalid scroll evidence matcher, frame, or selection slot"
+	}
 	bs, be, bok := m.thumbSegment(before.Image)
 	as, ae, aok := m.thumbSegment(after.Image)
 	if !bok || !aok || bs != as || be != ae {
