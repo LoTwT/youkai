@@ -3221,12 +3221,18 @@ func (run *inventoryRun) detailViewportSameWithSingleEdge(before, after platform
 // scroll matcher treats that border change as movement or a conflict, so
 // recovery across the click needs its own selection-independent proof.
 func (run *inventoryRun) targetBadgeViewportSame(before, after platform.Frame, target int) (bool, string) {
+	if run.inv == nil || run.inv.Matcher == nil {
+		return false, "the viewport matcher is unavailable"
+	}
+	matcher, ok := run.inv.Matcher.(*ScrollEvidenceMatcher)
+	if ok && (matcher == nil || matcher.PixelMatcher == nil || !matcher.valid || target < 0 || target >= len(matcher.L.Slots)) {
+		return false, "invalid scroll evidence matcher or target slot"
+	}
 	stable, why := run.detailViewportSame(before, after)
 	if stable || before.ID == 0 || after.ID == 0 || before.Geometry != after.Geometry || before.Content != after.Content {
 		return stable, why
 	}
-	matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher)
-	if !ok || !matcher.valid || !matcher.frameFits(before) || !matcher.frameFits(after) {
+	if !ok || !matcher.frameFits(before) || !matcher.frameFits(after) {
 		return false, why
 	}
 	previous := matcher.selectionAnchor(before.Image)
@@ -3408,6 +3414,8 @@ func (run *inventoryRun) storageTargetBadgeMayWait(anchor, f platform.Frame, bas
 	return stable
 }
 
+const maxTargetRecheckOtherUnconfirmed = 3
+
 func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target int, seenTarget, seenTargetDetail bool) (unconfirmed, ready, detailDeferred bool, err error) {
 	if run.inv == nil || !run.storageDetailRecoveryEnabled() || !run.rangeProof.Verified || run.ledger == nil ||
 		!run.filterActive || f.Geometry != run.geo {
@@ -3449,6 +3457,7 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor p
 	}
 	// The visible ledger carries the clicked cell's expected position.
 	// References may be on a different position from the item being saved.
+	var unconfirmedSlots, conflictingSlots []int
 	for i, pos := range m.List.Positions {
 		if i == target || !m.List.Occupied[i] {
 			continue
@@ -3465,10 +3474,19 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor p
 			continue
 		}
 		unconfirmed = true
+		if targetUnconfirmed {
+			if pos == (PositionVerdict{}) {
+				unconfirmedSlots = append(unconfirmedSlots, i)
+			} else {
+				conflictingSlots = append(conflictingSlots, i)
+			}
+		}
 	}
 	if targetUnconfirmed {
-		if unconfirmed {
-			fault := scan.NewFault(CodePositionLost, fmt.Errorf("collect: frame %d has more than one unconfirmed badge while rechecking target %d", f.ID, target))
+		if len(conflictingSlots) != 0 || len(unconfirmedSlots) > maxTargetRecheckOtherUnconfirmed {
+			fault := scan.NewFault(CodePositionLost, fmt.Errorf(
+				"collect: frame %d failed the non-target badge check while rechecking target %d: unconfirmedSlots=%v conflictingSlots=%v",
+				f.ID, target, unconfirmedSlots, conflictingSlots))
 			tracePageUnknownTargetBadgeFault(run, f, m, target, fault)
 			return false, false, false, fault
 		}
