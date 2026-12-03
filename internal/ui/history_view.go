@@ -63,7 +63,7 @@ func (m *Model) historyColumns(c *ui.Context, entries []HistoryEntry) []ui.Table
 		{Title: "待处理", Width: count, Align: ui.End, Fixed: true},
 		{Title: "可导出", Width: count, Align: ui.End, Fixed: true},
 		{Title: "占用", Width: size, Align: ui.End, Fixed: true},
-		{ID: "actions", Width: 48, Align: ui.End, Fixed: true},
+		{ID: "actions", Width: 64, Align: ui.End, Fixed: true},
 	}
 }
 
@@ -268,11 +268,6 @@ func (m *Model) historyCell(c *ui.Context, t *ui.Theme, tok *Tokens, entry Histo
 // comfortable rows instead of the toolkit's minimum.
 func (m *Model) historyTimeCell(c *ui.Context, t *ui.Theme, tok *Tokens, entry HistoryEntry, latest, chosen bool) {
 	cell := ui.Row(c).Height(t.Space(8)).AlignItems(ui.Center)
-	if chosen {
-		cell.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(ui.Rect{X: r.X - historyCellInset, Y: r.Y, W: 4, H: r.H}, tok.RowSelectedBorder, 0)
-		})
-	}
 	cell.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			text := ui.Text(c, historyTimeText(entry)).SingleLine().Shrink(0).FontFeatures("tnum")
@@ -438,10 +433,13 @@ func (m *Model) historySizeCell(c *ui.Context, t *ui.Theme, tok *Tokens, entry H
 // historyActionCell is the row's ⋯ trigger. 打开 is not an inline button:
 // the row itself opens on Enter or a double click (08 §5).
 func (m *Model) historyActionCell(c *ui.Context, t *ui.Theme, tok *Tokens, entry HistoryEntry, row int) {
-	menu := ui.ButtonBase(c).Label("更多操作 "+historyTimeText(entry)).
-		Padding(t.Space(0.5), t.Space(1)).Height(t.Space(6))
+	menu := ui.ButtonBase(c).Label("更多操作 " + historyTimeText(entry)).
+		Width(40).Height(40).Center().Radius(controlRadius)
 	if menu.Hovered() {
 		menu.Background(t.SurfaceHover)
+	}
+	if menu.Pressed() {
+		menu.Background(t.SurfacePressed)
 	}
 	menu.Children(func() { ui.Text(c, "⋯").SingleLine() })
 	if menu.Clicked() {

@@ -557,6 +557,7 @@ type Model struct {
 	diagnosticsNotice string
 	diagnosticsErr    string
 	licensesErr       string
+	licensesErrReveal bool
 
 	// contentWidth/contentHeight track the page area so the shell can
 	// switch the results split orientation at narrow widths.

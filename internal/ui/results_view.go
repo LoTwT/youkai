@@ -291,7 +291,7 @@ func (m *Model) reviewItemRow(c *ui.Context, t *ui.Theme, tok *Tokens, visible [
 	background := ui.Transparent
 	border := ui.Transparent
 	if selected {
-		background, border = tok.RowSelected, tok.RowSelectedBorder
+		background, border = tok.RowSelected, tok.AccentBorder
 	}
 	height := float32(reviewListRowHeight)
 	if m.textScale > 0 {
@@ -299,7 +299,7 @@ func (m *Model) reviewItemRow(c *ui.Context, t *ui.Theme, tok *Tokens, visible [
 	}
 	ui.Column(c).Height(height).Shrink(0).Padding(t.Space(1.5), reviewPanePaddingX).
 		Gap(t.Space(0.5)).Background(background).
-		BorderWidth(0, 0, 0, 3).BorderColor(border).Children(func() {
+		Border(1, border).Radius(controlRadius).Children(func() {
 		ui.Row(c).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
 			ui.Textf(c, "#%04d", r.Seq).FontWeight(600).TextColor(tok.TextPrimary).SingleLine().Shrink(1)
 			ui.Box(c).Grow(1)
@@ -492,7 +492,7 @@ func (m *Model) compactItemRow(c *ui.Context, t *ui.Theme, visible []int, row in
 	selected := row == m.tableSelected
 	background, border := ui.Transparent, ui.Transparent
 	if selected {
-		background, border = tok.RowSelected, tok.RowSelectedBorder
+		background, border = tok.RowSelected, tok.AccentBorder
 	}
 	height := float32(reviewListRowHeight)
 	if m.textScale > 0 {
@@ -500,7 +500,7 @@ func (m *Model) compactItemRow(c *ui.Context, t *ui.Theme, visible []int, row in
 	}
 	ui.Column(c).Height(height).Shrink(0).Padding(t.Space(1), t.Space(1.5)).
 		Gap(t.Space(0.5)).Background(background).
-		BorderWidth(0, 0, 0, 3).BorderColor(border).Children(func() {
+		Border(1, border).Radius(controlRadius).Children(func() {
 		ui.Row(c).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
 			ui.Textf(c, "#%04d", r.Seq).FontWeight(600).TextColor(tok.TextPrimary).
 				SingleLine().Shrink(1)
@@ -808,13 +808,14 @@ func (m *Model) reviewFormPane(c *ui.Context, t *ui.Theme, visible []int) {
 	if m.filter == resultFilterPending && m.reviewSettled() {
 		row = nil
 	}
+	m.pairedHeightGrew = false
 	panel(c, tok).Width(m.reviewFormWidth()).Shrink(0).FillHeight().MinHeight(0).Padding(16).Gap(12).Bind(&m.reviewFormRef).Children(func() {
 		if row != nil {
 			m.ensureReviewEdit(row)
 			m.reviewFormHeader(c, t, row, m.reviewEditing(row))
 		}
-		ui.ScrollBoth(c).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c).Width(m.reviewFormWidth() - 2*reviewPanePaddingX - 2).Gap(8).Children(func() {
+		ui.Scroll(c).Grow(1).Shrink(1).Basis(0).FillWidth().MinHeight(0).TrackScroll(&m.reviewFormScroll).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 12, 16, 0).Gap(8).Children(func() {
 				if row == nil {
 					m.reviewEmptyForm(c, t, visible)
 					return
@@ -834,6 +835,9 @@ func (m *Model) reviewFormPane(c *ui.Context, t *ui.Theme, visible []int) {
 		// the user's.
 		if m.focusReviewFieldSeq == fieldSeq {
 			m.focusReviewField = ""
+			if m.pairedMeasureReady && !m.pairedHeightGrew {
+				m.revealReviewField = ""
+			}
 		}
 		if m.focusModifySeq == modifySeq {
 			m.focusModifyRequested = false
@@ -897,7 +901,7 @@ func (m *Model) reviewEmptyForm(c *ui.Context, t *ui.Theme, visible []int) {
 func (m *Model) reviewFormHeader(c *ui.Context, t *ui.Theme, row *Row, editing bool) {
 	tok := m.effectiveTokens()
 	status := passedStatusLabel(row)
-	ui.Row(c).MinHeight(panelHeaderHeight).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).MinHeight(panelHeaderHeight).Shrink(0).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, strings.TrimSuffix(resultDetailTitle(row), " · "+row.LevelText())).FontWeight(600).SingleLine().Shrink(1)
 		ui.Box(c).Grow(1)
 		// A settled item's state is its status tag or warning band; only a
@@ -1046,7 +1050,7 @@ func (m *Model) reviewFieldControl(c *ui.Context, t *ui.Theme, row *Row, field F
 		return
 	}
 	draft := &m.edit.draft
-	width := m.reviewFormWidth() - 2*reviewPanePaddingX - 40
+	width := m.reviewFormWidth() - 2*reviewPanePaddingX - 52
 	switch field {
 	case FormFieldSetID:
 		input := ui.Select(c, &draft.SetID, setChoices(currentID(draft.SetID))).
@@ -1083,10 +1087,10 @@ func (m *Model) reviewFieldControl(c *ui.Context, t *ui.Theme, row *Row, field F
 			ui.Text(c, "级").TextColor(selectedMuted(t, m.effectiveTokens(), reviewFieldShows(field, m.reviewField)))
 		})
 	case FormFieldMainStat:
-		ui.Row(c).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
 			attribute := ui.Select(c, &draft.MainAttribute,
 				attributeChoices(attributeTextValue(draft.MainAttribute))).
-				Width(reviewMainAttributeWidth).Shrink(1).Disabled(m.reviewActionsBlocked()).Label("主词条类型")
+				Grow(1).MinWidth(reviewMainAttributeWidth).Shrink(1).Disabled(m.reviewActionsBlocked()).Label("主词条类型")
 			m.noteTextInputFocus(attribute)
 			value := m.noteTextInputFocus(m.reviewTextInput(c, &draft.MainValue, reviewMainValueWidth).Placeholder("数值").Disabled(m.reviewActionsBlocked()).Label("主词条数值"))
 			// The value control is the main-stat field's focus target; the
@@ -1111,10 +1115,10 @@ func (m *Model) reviewFieldControl(c *ui.Context, t *ui.Theme, row *Row, field F
 		input = m.reviewFocus(field, input)
 		m.noteReviewControlFocus(field, input.FocusWithin())
 	case FormFieldEquipped:
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 			state := ui.Select(c, &draft.EquippedState,
 				equippedChoices(optionValue(draft.EquippedState))).
-				Width(150).Disabled(m.reviewActionsBlocked()).Label("装备状态")
+				Width(192).Disabled(m.reviewActionsBlocked()).Label("装备状态")
 			stateChanged := state.Changed()
 			equipped := optionValue(draft.EquippedState) == zzz.EquippedStateEquipped
 			if stateChanged && !equipped {
@@ -1122,7 +1126,7 @@ func (m *Model) reviewFieldControl(c *ui.Context, t *ui.Theme, row *Row, field F
 				m.edit.refresh()
 			}
 			agent := ui.Select(c, &draft.AgentID, agentChoices(currentID(draft.AgentID))).
-				Width(170).Disabled(!equipped || m.reviewActionsBlocked()).Label("代理人")
+				Grow(1).MinWidth(150).Disabled(!equipped || m.reviewActionsBlocked()).Label("代理人")
 			if m.focusReviewField == field {
 				m.selectReviewField(field)
 				state.Focus()
@@ -1283,7 +1287,7 @@ func readOnlyFieldValue(row *Row, field FormField, kind reviewProblemKind, hasPr
 // browsing (上一件 / 下一件); 修改 then switches to 确认修改 / 取消修改
 // (08 §3.4). A pending item's editor keeps 确认并下一项 / 保存修改.
 func (m *Model) reviewActionBar(c *ui.Context, t *ui.Theme, row *Row) {
-	ui.Column(c).Gap(8).Children(func() {
+	ui.Column(c).Shrink(0).Gap(8).Children(func() {
 		if row == nil {
 			return
 		}
@@ -1463,9 +1467,10 @@ func (m *Model) reviewBrowseActions(c *ui.Context, t *ui.Theme) {
 // revision history. The form owns it, so the screenshot pane stays a crop
 // list.
 func (m *Model) rawTextArea(c *ui.Context, t *ui.Theme, row *Row) {
+	tok := m.effectiveTokens()
 	ui.Divider(c)
 	label := fmt.Sprintf("原始识别文字与修订（%d 条）", len(row.Lines))
-	ui.Collapsible(c, label, &m.formRawOpen, func() {
+	disclosure(c, tok, label, "展开原始识别文字与修订", "收起原始识别文字与修订", &m.formRawOpen, func() {
 		ui.Column(c).Gap(t.Space(0.5)).Children(func() {
 			if row.Backfilled {
 				ui.Text(c, "原始处理结局："+row.OriginalOutcomeText()).TextColor(t.TextMuted)
@@ -1649,7 +1654,11 @@ func (m *Model) editSubstats(c *ui.Context, t *ui.Theme, edit *editState) {
 			}
 		}
 	}
-	ui.Column(c).Gap(8).Padding(8, 0).Children(func() {
+	substatsFooter := ui.Column(c).Gap(8).Padding(8, 0)
+	if m.revealReviewField == FormFieldSubstats {
+		substatsFooter = substatsFooter.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+	}
+	substatsFooter.Children(func() {
 		unknown := !draft.SubstatsKnown
 		box := ui.Checkbox(c, &unknown, "数量未读取").Disabled(m.reviewActionsBlocked())
 		if m.focusReviewField == FormFieldSubstats {
@@ -1864,7 +1873,7 @@ func (m *Model) reviewFieldCard(c *ui.Context, t *ui.Theme, row *Row, field Form
 	selected := reviewFieldShows(field, m.reviewField)
 	bg, border := tok.SurfaceCard, tok.BorderSubtle
 	if selected {
-		bg, border = tok.AccentSoft, tok.AccentFG
+		border = tok.AccentFG
 	}
 	role := ""
 	if roles := EvidenceRolesForField(field); len(roles) > 0 {
@@ -1872,8 +1881,15 @@ func (m *Model) reviewFieldCard(c *ui.Context, t *ui.Theme, row *Row, field Form
 	}
 	identity := m.pairedHeightIdentity
 	block := ui.Column(c).Key(reviewFieldKey{identity.record, identity.seq, field, identity.editing}).FillWidth().MinWidth(0).Gap(8).Padding(12).MinHeight(m.reviewRowHeight(row, role)).Background(bg).Border(1, border).Radius(controlRadius)
+	if selected {
+		block = block.Shadow(0, 0, 0, 2, tok.AccentSoft)
+	}
+	if m.revealReviewField == field {
+		block = block.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+	}
 	if bounds := block.Bounds(); m.pairedMeasureReady && role != "" && bounds.H > m.pairedHeights[role]+.5 {
 		m.pairedHeights[role] = float32(math.Ceil(float64(bounds.H)/4) * 4)
+		m.pairedHeightGrew = true
 		c.AnimationFrame()
 	}
 	return block
@@ -1905,6 +1921,10 @@ func (m *Model) preparePairedHeights(row *Row) {
 		identity.editing = m.reviewEditing(row)
 	}
 	if identity != m.pairedHeightIdentity || m.pairedHeights == nil {
+		if identity.record != m.pairedHeightIdentity.record || identity.seq != m.pairedHeightIdentity.seq {
+			m.reviewFormScroll.X = 0
+			m.reviewFormScroll.Y = 0
+		}
 		m.pairedHeightIdentity = identity
 		m.pairedHeights = make(map[string]float32, 7)
 		m.pairedMeasureReady = false

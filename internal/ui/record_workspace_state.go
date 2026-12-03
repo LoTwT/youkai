@@ -84,7 +84,10 @@ type recordWorkspaceState struct {
 	reviewRegion       reviewRegion
 	reviewField        FormField
 	focusReviewField   FormField
+	revealReviewField  FormField
 	focusedReviewField FormField
+	reviewFormScroll   ui.ScrollState
+	pairedHeightGrew   bool
 	// focusModifyRequested asks the read-only form's 修改 action to take
 	// the keyboard on the next frame (08 §3.4: its initial focus). It is
 	// one-shot so later Tab moves stay the user's. The sequence numbers
@@ -395,6 +398,7 @@ func (m *Model) requestReviewFieldFocus(field FormField) {
 	}
 	field = m.focusableReviewField(field)
 	m.focusReviewField = field
+	m.revealReviewField = field
 	m.focusReviewFieldSeq++
 }
 
@@ -556,6 +560,8 @@ func (m *Model) showRecord(id string, live bool) {
 	m.resetResultList()
 	m.reviewField = ""
 	m.focusReviewField = ""
+	m.revealReviewField = ""
+	m.reviewFormScroll = ui.ScrollState{}
 	m.focusModifyRequested = false
 	m.reviewBrowseGuard = false
 	m.reviewBrowseGuardRect = ui.Rect{}

@@ -596,6 +596,14 @@ func (m *Model) exportDialogPreExport(c *ui.Context, t *ui.Theme) {
 		return
 	}
 
+	tok := m.effectiveTokens()
+	ui.Column(c).Gap(t.Space(0.5)).Padding(10, 12).
+		Background(tok.SurfaceSunken).Border(1, tok.BorderSubtle).Radius(controlRadius).Children(func() {
+		ui.Text(c, "JSON 包含扫描来源、覆盖结论、筛选、排除数和目录。").
+			TextColor(tok.TextSecondary).FontSize(t.FontSize * 0.9)
+		ui.Text(c, "CSV 每行一件，适合用表格查看。").
+			TextColor(tok.TextSecondary).FontSize(t.FontSize * 0.9)
+	})
 	actionRow(c).Wrap().Children(func() {
 		c.Key("export-dialog-json")
 		json := button(c, "导出 JSON").Grow(1).Disabled(blocked != "")
@@ -610,12 +618,6 @@ func (m *Model) exportDialogPreExport(c *ui.Context, t *ui.Theme) {
 		if csv.Clicked() {
 			m.exportDialogCSV()
 		}
-	})
-	ui.Column(c).Gap(t.Space(0.5)).Children(func() {
-		ui.Text(c, "JSON 包含扫描来源、覆盖结论、筛选、排除数和目录。").
-			TextColor(t.TextMuted).FontSize(t.FontSize * 0.9)
-		ui.Text(c, "CSV 每行一件，适合用表格查看。").
-			TextColor(t.TextMuted).FontSize(t.FontSize * 0.9)
 	})
 
 	if reviewShown {
@@ -728,8 +730,9 @@ func (m *Model) exportDialogSummary(c *ui.Context, t *ui.Theme, empty, blocked, 
 // are outside the file. The four-class counts partition the captured total,
 // so the two pending classes are the excluded total.
 func (m *Model) exportDialogExcludedReasons(c *ui.Context, t *ui.Theme) {
+	tok := m.effectiveTokens()
 	s := m.exportData.Summary
-	ui.Collapsible(c, "排除原因明细", &m.exportDialog.excludedOpen, func() {
+	disclosure(c, tok, "排除原因明细", "展开排除原因明细", "收起排除原因明细", &m.exportDialog.excludedOpen, func() {
 		if s.Counts.PendingBackfill > 0 {
 			ui.Textf(c, "待补录：%s 件", formatCount(s.Counts.PendingBackfill)).
 				TextColor(t.TextMuted).FontSize(t.FontSize * 0.9)

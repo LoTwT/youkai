@@ -65,20 +65,19 @@ type Tokens struct {
 	SuccessBorder mgui.Color
 	SuccessStrong mgui.Color
 
-	RowHover          mgui.Color
-	RowSelected       mgui.Color
-	RowSelectedBorder mgui.Color
-	TableHeader       mgui.Color
-	TableHeaderText   mgui.Color
-	TableBorder       mgui.Color
-	EvidenceSurface   mgui.Color
-	EvidenceBorder    mgui.Color
-	Inverse           mgui.Color
-	InverseText       mgui.Color
-	Scrollbar         mgui.Color
-	Focus             mgui.Color
-	Selection         mgui.Color
-	Scrim             mgui.Color
+	RowHover        mgui.Color
+	RowSelected     mgui.Color
+	TableHeader     mgui.Color
+	TableHeaderText mgui.Color
+	TableBorder     mgui.Color
+	EvidenceSurface mgui.Color
+	EvidenceBorder  mgui.Color
+	Inverse         mgui.Color
+	InverseText     mgui.Color
+	Scrollbar       mgui.Color
+	Focus           mgui.Color
+	Selection       mgui.Color
+	Scrim           mgui.Color
 }
 
 // themeWithTokens maps the effective v5 palette onto MyGo widgets.
@@ -182,20 +181,19 @@ func tokensFor(dark bool) *Tokens {
 			SuccessBorder: hex("#245C36"),
 			SuccessStrong: hex("#86EFAC"),
 
-			RowHover:          hex("#292929"),
-			RowSelected:       hex("#202B42"),
-			RowSelectedBorder: hex("#8BABFF"),
-			TableHeader:       hex("#1B1B1B"),
-			TableHeaderText:   hex("#98A1AE"),
-			TableBorder:       hex("#2A2A2A"),
-			EvidenceSurface:   hex("#1B1B1B"),
-			EvidenceBorder:    hex("#363636"),
-			Inverse:           hex("#F2F4F8"),
-			InverseText:       hex("#101318"),
-			Scrollbar:         mgui.RGBA(255, 255, 255, 0.28),
-			Focus:             mgui.RGBA(147, 197, 253, 0.85),
-			Selection:         mgui.RGBA(96, 165, 250, 0.30),
-			Scrim:             mgui.RGBA(4, 7, 12, 0.64),
+			RowHover:        hex("#292929"),
+			RowSelected:     hex("#202B42"),
+			TableHeader:     hex("#1B1B1B"),
+			TableHeaderText: hex("#98A1AE"),
+			TableBorder:     hex("#2A2A2A"),
+			EvidenceSurface: hex("#1B1B1B"),
+			EvidenceBorder:  hex("#363636"),
+			Inverse:         hex("#F2F4F8"),
+			InverseText:     hex("#101318"),
+			Scrollbar:       mgui.RGBA(255, 255, 255, 0.28),
+			Focus:           mgui.RGBA(147, 197, 253, 0.85),
+			Selection:       mgui.RGBA(96, 165, 250, 0.30),
+			Scrim:           mgui.RGBA(4, 7, 12, 0.64),
 		}
 	}
 
@@ -251,20 +249,19 @@ func tokensFor(dark bool) *Tokens {
 		SuccessBorder: hex("#BBF7D0"),
 		SuccessStrong: hex("#166534"),
 
-		RowHover:          hex("#F2F6FF"),
-		RowSelected:       hex("#EDF2FF"),
-		RowSelectedBorder: hex("#315FE8"),
-		TableHeader:       hex("#F7F9FD"),
-		TableHeaderText:   hex("#637187"),
-		TableBorder:       hex("#E6EBF3"),
-		EvidenceSurface:   hex("#F7F9FD"),
-		EvidenceBorder:    hex("#DCE3EE"),
-		Inverse:           hex("#18181B"),
-		InverseText:       hex("#FFFFFF"),
-		Scrollbar:         mgui.RGBA(0, 0, 0, 0.32),
-		Focus:             mgui.RGBA(37, 99, 235, 0.85),
-		Selection:         mgui.RGBA(37, 99, 235, 0.25),
-		Scrim:             mgui.RGBA(24, 24, 27, 0.32),
+		RowHover:        hex("#F2F6FF"),
+		RowSelected:     hex("#EDF2FF"),
+		TableHeader:     hex("#F7F9FD"),
+		TableHeaderText: hex("#637187"),
+		TableBorder:     hex("#E6EBF3"),
+		EvidenceSurface: hex("#F7F9FD"),
+		EvidenceBorder:  hex("#DCE3EE"),
+		Inverse:         hex("#18181B"),
+		InverseText:     hex("#FFFFFF"),
+		Scrollbar:       mgui.RGBA(0, 0, 0, 0.32),
+		Focus:           mgui.RGBA(37, 99, 235, 0.85),
+		Selection:       mgui.RGBA(37, 99, 235, 0.25),
+		Scrim:           mgui.RGBA(24, 24, 27, 0.32),
 	}
 }
 

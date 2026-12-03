@@ -510,14 +510,20 @@ func (m *Model) settingsLicenses(c *ui.Context, t *ui.Theme, tok *Tokens) {
 		m.openLicenses()
 	}
 	if m.licensesErr != "" {
-		ui.Text(c, m.licensesErr).TextColor(t.Danger).FontSize(t.FontSize * 0.9)
+		msg := ui.Text(c, m.licensesErr).TextColor(t.Danger).FontSize(t.FontSize * 0.9)
+		if m.licensesErrReveal {
+			msg.ScrollIntoView()
+			m.licensesErrReveal = false
+		}
 	}
 }
 
 func (m *Model) openLicenses() {
 	m.licensesErr = ""
+	m.licensesErrReveal = false
 	if err := m.cfg.OpenLicenses(); err != nil {
 		m.licensesErr = "打开开源许可失败：" + err.Error()
+		m.licensesErrReveal = true
 	}
 }
 

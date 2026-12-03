@@ -13,7 +13,7 @@ import (
 const (
 	panelRadius       = 16
 	controlRadius     = 8
-	pageInset         = 32
+	pageInset         = 24
 	compactPageInset  = 16
 	panelInset        = 24
 	columnGap         = 24
@@ -153,6 +153,51 @@ func keycaps(c *ui.Context, keys string) {
 	})
 }
 
+// disclosure builds a styled collapsible control whose RoleDisclosure trigger
+// carries a state-aware accessible name (closedLabel / openLabel) while
+// displaying visibleLabel beside a centered animated chevron.
+func disclosure(c *ui.Context, tok *Tokens, visibleLabel, closedLabel, openLabel string, open *bool, fn func()) ui.Element {
+	t := c.Theme()
+	accessibleName := closedLabel
+	if *open {
+		accessibleName = openLabel
+	}
+	return ui.Column(c).Shrink(0).FillWidth().Children(func() {
+		parts := ui.CollapsibleBase(c, open)
+		bg := tok.SurfaceSunken
+		if parts.Trigger.Pressed() {
+			bg = tok.SurfacePressed
+		} else if parts.Trigger.Hovered() {
+			bg = tok.SurfaceHover
+		}
+		tr := parts.Trigger.Label(accessibleName).AlignSelf(ui.Start).AlignItems(ui.Center).
+			Gap(6).MinHeight(max(32, t.FontSize*1.5+8)).Padding(4, 12, 4, 10).
+			Background(bg).Border(1, tok.BorderSubtle).Radius(controlRadius)
+		tr.Children(func() {
+			deg := 90 * parts.Progress()
+			ui.Box(c).Size(14, 14).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				rad := float64(deg) * math.Pi / 180
+				sin, cos := float32(math.Sin(rad)), float32(math.Cos(rad))
+				rot := func(dx, dy float32) (float32, float32) {
+					return cx + dx*cos - dy*sin, cy + dx*sin + dy*cos
+				}
+				x1, y1 := rot(-1.75, -3.5)
+				x2, y2 := rot(2.0, 0)
+				x3, y3 := rot(-1.75, 3.5)
+				var path ui.Path
+				path.MoveTo(x1, y1)
+				path.LineTo(x2, y2)
+				path.LineTo(x3, y3)
+				p.StrokePath(&path, 1.5, tok.TextSecondary)
+			})
+			ui.Text(c, visibleLabel).FontSize(t.FontSize * 13 / 14).FontWeight(600).
+				TextColor(tok.TextPrimary).SingleLine()
+		})
+		parts.Panel(fn).FillWidth().Padding(12, 0, 0, 0).Gap(8)
+	})
+}
+
 func fieldNumber(c *ui.Context, number string, selected bool, tok *Tokens) {
 	fg, bg := tok.TextSecondary, tok.SurfaceSunken
 	if selected {
@@ -182,10 +227,10 @@ func (m *Model) pagePadding() float32 {
 	return pageInset
 }
 
-// pageLeftPadding brings every page closer to the rail while keeping the
-// top, right and bottom insets unchanged.
+// pageLeftPadding aligns the rail-to-content gutter with the outer page inset:
+// rail inset (12) plus pageLeftPadding (12) equals the 24-DIP standard frame.
 func (m *Model) pageLeftPadding() float32 {
-	return m.pagePadding() * 3 / 4
+	return m.pagePadding() / 2
 }
 
 func (m *Model) railWidth() float32 {

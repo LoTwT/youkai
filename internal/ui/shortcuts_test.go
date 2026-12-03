@@ -451,12 +451,12 @@ func TestEscapeClosesTheSelectPopup(t *testing.T) {
 		t.Fatalf("%v: %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if _, ok := tt.Find("unequipped 未装备"); !ok {
+	if _, ok := tt.Find("未装备（unequipped）"); !ok {
 		t.Fatalf("the equipment popup did not open: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if _, ok := tt.Find("unequipped 未装备"); ok {
+	if _, ok := tt.Find("未装备（unequipped）"); ok {
 		t.Fatal("Escape did not close the select popup")
 	}
 	if tt.Focused("河豚电音") {
@@ -621,11 +621,11 @@ func TestEditNextShortcutPromptsForUnsavedEdit(t *testing.T) {
 
 		// Make the draft dirty through the form, not a test-only field
 		// assignment: the picker writes the bound draft value.
-		if err := tt.Click("31100 河豚电音"); err != nil {
+		if err := tt.Click("河豚电音（31100）"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if err := tt.Click("31200 震星迪斯科"); err != nil {
+		if err := tt.Click("震星迪斯科（31200）"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()

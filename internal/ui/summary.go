@@ -401,9 +401,10 @@ func (m *Model) summaryCellAttention(class app.ItemClass, counts app.ItemClassCo
 // screenshot footprint and management entry, and the fault diagnostics.
 func (m *Model) summaryDetailsArea(c *ui.Context, t *ui.Theme, showCoverage bool) {
 	tok := m.effectiveTokens()
-	panel(c, tok).Padding(24).Children(func() {
-		ui.Collapsible(c, "详情", &m.summaryDetailsOpen, func() {
-			ui.Column(c).Gap(t.Space(1)).Padding(t.Space(1), t.Space(0.5)).Children(func() {
+	panel(c, tok).Padding(20, 24).Children(func() {
+		disclosure(c, tok, "详情", "展开扫描详情", "收起扫描详情", &m.summaryDetailsOpen, func() {
+			ui.Divider(c)
+			ui.Column(c).Gap(t.Space(1)).Padding(t.Space(1), 0).Children(func() {
 				if showCoverage {
 					ui.Text(c, m.summaryCoverageLine()).TextColor(tok.TextSecondary)
 				}

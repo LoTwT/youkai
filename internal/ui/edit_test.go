@@ -397,7 +397,7 @@ func TestDraftKeepsExplicitUnknownSubstats(t *testing.T) {
 
 func TestUnitPickerValues(t *testing.T) {
 	for _, tc := range []struct{ value, label string }{
-		{"percent", "%"}, {"flat", "固定值"}, {"legacyUnit", "legacyUnit 未知单位"},
+		{"percent", "%"}, {"flat", "固定值"}, {"legacyUnit", "未知单位（legacyUnit）"},
 	} {
 		if label := describeUnit(tc.value); label != tc.label {
 			t.Fatalf("unit %q label = %q, want %q", tc.value, label, tc.label)
