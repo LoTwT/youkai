@@ -159,6 +159,8 @@ func (m *Model) openRecordWorkspace() {
 func (m *Model) enterReviewView() {
 	m.reviewRegion = reviewRegionForm
 	m.reviewField = ""
+	m.reviewFormScroll.X = 0
+	m.reviewFormScroll.Y = 0
 	m.scrollToCrop = false
 	m.requestReviewFormEntryFocus()
 }

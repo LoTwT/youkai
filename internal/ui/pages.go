@@ -125,22 +125,27 @@ func (m *Model) viewPages(c *ui.Context) {
 func (m *Model) navRail(c *ui.Context, t *ui.Theme, tok *Tokens) {
 	page := m.displayPage()
 	railWidth := m.railWidth()
-	const railInset, brandIconSize, brandGap = 12, 32, 8
+	const railInset, itemInset, brandIconSize, brandGap = 12, 4, 32, 8
 	ui.Column(c).Width(railWidth).Shrink(0).FillHeight().Background(tok.SurfaceContent).
-		Padding(m.pagePadding(), railInset, 16).Gap(pageHeaderGap).Children(func() {
-		ui.Row(c).Height(pageHeaderMinHeight(t)).Shrink(0).Gap(brandGap).AlignItems(ui.Center).Children(func() {
-			wordmarkWidth := railWidth - 2*railInset
+		Padding(m.pagePadding(), railInset, m.pagePadding()).Gap(pageHeaderGap).Children(func() {
+		ui.Row(c).Height(pageHeaderMinHeight(t)).Shrink(0).Padding(0, 0, 0, itemInset).Gap(brandGap).AlignItems(ui.Center).Children(func() {
+			wordmarkWidth := railWidth - 2*railInset - itemInset
 			if m.cfg.AppIcon != nil {
 				ui.Image(c, m.cfg.AppIcon).Size(brandIconSize, brandIconSize).Fit(ui.Contain).Shrink(0)
 				wordmarkWidth -= brandIconSize + brandGap
 			}
 			wordmark := ui.Span{Text: "Youkai", Size: t.FontSize * 20 / 14, Weight: 600}
-			if width, _ := c.MeasureText(0, wordmark); width > wordmarkWidth {
-				wordmark.Size *= wordmarkWidth / width
+			limit := max(1, wordmarkWidth-1)
+			for range 4 {
+				width, _ := c.MeasureText(0, wordmark)
+				if width <= limit {
+					break
+				}
+				wordmark.Size *= (limit - 0.5) / width
 			}
 			ui.Text(c, wordmark.Text).FontSize(wordmark.Size).FontWeight(wordmark.Weight).SingleLine()
 		})
-		ui.Column(c).Grow(1).FillWidth().Gap(8).FocusGroup(ui.Vertical).Children(func() {
+		ui.Column(c).Grow(1).FillWidth().Gap(6).FocusGroup(ui.Vertical).Children(func() {
 			m.navRailItem(c, t, tok, "扫描", scanIcon, page == pageScan, false, m.showScanDestination)
 			m.navRailItem(c, t, tok, "记录", recordsIcon, page == pageResults || page == pageHistory, false, m.showRecordsDestination)
 			ui.Box(c).Grow(1)
@@ -158,7 +163,7 @@ func (m *Model) navRailItem(c *ui.Context, t *ui.Theme, tok *Tokens, label strin
 		bg, fg = tok.NavActive, tok.NavActiveText
 	}
 	item := ui.ButtonBase(c).Label(label).Background(bg).TextColor(fg).Border(0, ui.Transparent).
-		Radius(4).Width(m.railWidth() - 24).MinHeight(max(48, t.FontSize*1.5+20)).Padding(12)
+		Radius(controlRadius).Width(m.railWidth()-24).MinHeight(max(44, t.FontSize*1.5+16)).Padding(0, 4)
 	if item.Hovered() {
 		item.Background(tok.SurfaceHover)
 	}
@@ -172,9 +177,11 @@ func (m *Model) navRailItem(c *ui.Context, t *ui.Theme, tok *Tokens, label strin
 		action()
 	}
 	item.Children(func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon).Size(20, 20).TextColor(fg)
-			ui.Text(c, label).FontSize(t.FontSize).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Size(32, 24).Center().Shrink(0).Children(func() {
+				ui.Icon(c, icon).Size(20, 20).TextColor(fg)
+			})
+			ui.Text(c, label).FontSize(t.FontSize * 15 / 14).FontWeight(600).TextColor(fg).SingleLine()
 			if showDot {
 				updateDot(c, t, tok)
 			}

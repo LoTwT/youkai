@@ -54,10 +54,10 @@ func enumerateCatalogOnce() {
 	catalogOnce.Do(func() {
 		for id := 0; id < reviewCatalogLimit; id++ {
 			if set, ok := zzz.LookupSetByID(id); ok {
-				catalogSetLabels = append(catalogSetLabels, fmt.Sprintf("%d %s", set.ID, set.Name))
+				catalogSetLabels = append(catalogSetLabels, fmt.Sprintf("%s（%d）", set.Name, set.ID))
 			}
 			if agent, ok := zzz.LookupAgentByID(id); ok {
-				catalogAgentLabels = append(catalogAgentLabels, fmt.Sprintf("%d %s", agent.ID, agent.Name))
+				catalogAgentLabels = append(catalogAgentLabels, fmt.Sprintf("%s（%d）", agent.Name, agent.ID))
 			}
 		}
 	})
@@ -152,9 +152,9 @@ func slotChoices(current *int) []string {
 func managementChoices(current *string) []string {
 	options := []string{
 		unreadOption,
-		"locked 锁定",
-		"discarded 弃置",
-		"none 无标记",
+		"锁定（locked）",
+		"弃置（discarded）",
+		"无标记（none）",
 	}
 	if current != nil && *current != "" {
 		label := describeManagement(*current)
@@ -168,8 +168,8 @@ func managementChoices(current *string) []string {
 func equippedChoices(current string) []string {
 	options := []string{
 		unreadOption,
-		"equipped 已装备",
-		"unequipped 未装备",
+		"已装备（equipped）",
+		"未装备（unequipped）",
 	}
 	if current != "" {
 		label := describeEquipped(current)
@@ -180,26 +180,26 @@ func equippedChoices(current string) []string {
 	return options
 }
 
-// describeSet is the fixed label of a set id.
+// describeSet is the fixed label of a set id: Chinese name primary, raw id secondary.
 func describeSet(id int) string {
 	if set, ok := zzz.LookupSetByID(id); ok {
-		return fmt.Sprintf("%d %s", set.ID, set.Name)
+		return fmt.Sprintf("%s（%d）", set.Name, set.ID)
 	}
-	return fmt.Sprintf("%d 未知套装", id)
+	return fmt.Sprintf("未知套装（%d）", id)
 }
 
 func describeAgent(id int) string {
 	if agent, ok := zzz.LookupAgentByID(id); ok {
-		return fmt.Sprintf("%d %s", agent.ID, agent.Name)
+		return fmt.Sprintf("%s（%d）", agent.Name, agent.ID)
 	}
-	return fmt.Sprintf("%d 未知代理人", id)
+	return fmt.Sprintf("未知代理人（%d）", id)
 }
 
 func describeAttribute(attribute string) string {
 	if name, ok := zzz.LookupAttributeName(zzz.Attribute(attribute)); ok {
-		return attribute + " " + name
+		return fmt.Sprintf("%s（%s）", name, attribute)
 	}
-	return attribute + " 未知词条"
+	return fmt.Sprintf("未知词条（%s）", attribute)
 }
 
 func describeUnit(unit string) string {
@@ -209,7 +209,7 @@ func describeUnit(unit string) string {
 	case zzz.UnitPercent:
 		return "%"
 	default:
-		return unit + " 未知单位"
+		return fmt.Sprintf("未知单位（%s）", unit)
 	}
 }
 
@@ -229,30 +229,40 @@ func unitOptionValue(label string) string {
 func describeManagement(state string) string {
 	switch state {
 	case zzz.ManagementLocked:
-		return "locked 锁定"
+		return "锁定（locked）"
 	case zzz.ManagementDiscarded:
-		return "discarded 弃置"
+		return "弃置（discarded）"
 	case zzz.ManagementNone:
-		return "none 无标记"
+		return "无标记（none）"
 	default:
-		return state + " 未知状态"
+		return fmt.Sprintf("未知状态（%s）", state)
 	}
 }
 
 func describeEquipped(state string) string {
 	switch state {
 	case zzz.EquippedStateEquipped:
-		return "equipped 已装备"
+		return "已装备（equipped）"
 	case zzz.EquippedStateUnequipped:
-		return "unequipped 未装备"
+		return "未装备（unequipped）"
 	default:
-		return state + " 未知状态"
+		return fmt.Sprintf("未知状态（%s）", state)
 	}
 }
 
 // optionValue returns the machine value of a picker label, empty for the
-// explicit unread choice. Labels are "<value> <display name>".
+// explicit unread choice. Supports "<display name>（<value>）" and legacy
+// "<value> <display name>" formats.
 func optionValue(label string) string {
+	if label == "" || label == unreadOption {
+		return ""
+	}
+	if start := strings.LastIndex(label, "（"); start >= 0 && strings.HasSuffix(label, "）") {
+		value := strings.TrimSpace(label[start+len("（") : len(label)-len("）")])
+		if value != "" {
+			return value
+		}
+	}
 	value, _, _ := strings.Cut(label, " ")
 	if value == unreadOption {
 		return ""
