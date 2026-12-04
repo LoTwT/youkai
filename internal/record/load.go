@@ -402,51 +402,139 @@ func (s *Store) verifyEvidence(recordID string, index []EvidenceFile) error {
 }
 
 func (s *Store) verifyEvidenceContext(ctx context.Context, recordID string, index []EvidenceFile) error {
+	if len(index) == 0 {
+		return nil
+	}
+	var (
+		loose  []EvidenceFile
+		packed map[string][]EvidenceFile
+	)
 	for _, ev := range index {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		path := s.evidencePath(recordID, ev.ID)
-		unreadable, statErr := s.evidencePathUnreadableLocked(path)
-		if err := ctx.Err(); err != nil {
-			// The Stat above can be the last call before OpenFile; a
-			// cancellation that arrived while it was blocked must win.
-			return err
-		}
-		if statErr != nil {
-			// Undecided: the file may become readable again.
-			return fmt.Errorf("evidence %q: %w", ev.ID, statErr)
-		}
-		if unreadable {
-			return unusableGeneration(fmt.Errorf("evidence %q is not a readable regular file", ev.ID))
-		}
-		file, err := s.fs.OpenFile(path, os.O_RDONLY, 0)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return unusableGeneration(fmt.Errorf("evidence %q: %w", ev.ID, err))
+		if ev.Pack != "" {
+			if packed == nil {
+				packed = make(map[string][]EvidenceFile, 2)
 			}
-			// Undecided: the file may become readable again.
-			return fmt.Errorf("evidence %q: %w", ev.ID, err)
+			packed[ev.Pack] = append(packed[ev.Pack], ev)
+		} else {
+			loose = append(loose, ev)
 		}
-		hasher := sha256.New()
-		size, err := copyContext(ctx, hasher, file)
-		closeErr := file.Close()
-		if err != nil {
-			// A read failure or cancellation is undecided, not corruption.
-			return fmt.Errorf("evidence %q: read: %w", ev.ID, err)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("evidence %q: close: %w", ev.ID, closeErr)
-		}
-		if err := ctx.Err(); err != nil {
+	}
+	for packName, entries := range packed {
+		if err := s.verifyPackedEvidenceContext(ctx, recordID, packName, entries); err != nil {
 			return err
 		}
-		if size != ev.ByteLength {
-			return unusableGeneration(fmt.Errorf("evidence %q: %d bytes on disk, want %d", ev.ID, size, ev.ByteLength))
+	}
+	if len(loose) == 0 {
+		return nil
+	}
+	_, isOS := s.fs.(osFS)
+	workers := min(runtime.GOMAXPROCS(0), 8)
+	if !isOS || len(loose) < 8 || workers <= 1 {
+		buf := make([]byte, 32*1024)
+		hasher := sha256.New()
+		for _, ev := range loose {
+			if err := s.verifyOneLooseEvidence(ctx, recordID, ev, hasher, buf); err != nil {
+				return err
+			}
 		}
-		if hex.EncodeToString(hasher.Sum(nil)) != ev.SHA256 {
-			return unusableGeneration(fmt.Errorf("evidence %q: digest mismatch", ev.ID))
+		return nil
+	}
+	if workers > len(loose) {
+		workers = len(loose)
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan EvidenceFile, workers*2)
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
 		}
+		mu.Unlock()
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 32*1024)
+			hasher := sha256.New()
+			for ev := range jobs {
+				if err := s.verifyOneLooseEvidence(workCtx, recordID, ev, hasher, buf); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+	for _, ev := range loose {
+		select {
+		case <-workCtx.Done():
+			break
+		case jobs <- ev:
+		}
+		if workCtx.Err() != nil {
+			break
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return firstErr
+}
+
+func (s *Store) verifyOneLooseEvidence(ctx context.Context, recordID string, ev EvidenceFile, hasher hashWriter, buf []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path := s.evidencePath(recordID, ev.ID)
+	unreadable, statErr := s.evidencePathUnreadableLocked(path)
+	if err := ctx.Err(); err != nil {
+		// The Stat above can be the last call before OpenFile; a
+		// cancellation that arrived while it was blocked must win.
+		return err
+	}
+	if statErr != nil {
+		// Undecided: the file may become readable again.
+		return fmt.Errorf("evidence %q: %w", ev.ID, statErr)
+	}
+	if unreadable {
+		return unusableGeneration(fmt.Errorf("evidence %q is not a readable regular file", ev.ID))
+	}
+	file, err := s.fs.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return unusableGeneration(fmt.Errorf("evidence %q: %w", ev.ID, err))
+		}
+		// Undecided: the file may become readable again.
+		return fmt.Errorf("evidence %q: %w", ev.ID, err)
+	}
+	hasher.Reset()
+	size, err := copyContextBuf(ctx, hasher, file, buf)
+	closeErr := file.Close()
+	if err != nil {
+		// A read failure or cancellation is undecided, not corruption.
+		return fmt.Errorf("evidence %q: read: %w", ev.ID, err)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("evidence %q: close: %w", ev.ID, closeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if size != ev.ByteLength {
+		return unusableGeneration(fmt.Errorf("evidence %q: %d bytes on disk, want %d", ev.ID, size, ev.ByteLength))
+	}
+	var sum [sha256.Size]byte
+	if hex.EncodeToString(hasher.Sum(sum[:0])) != ev.SHA256 {
+		return unusableGeneration(fmt.Errorf("evidence %q: digest mismatch", ev.ID))
 	}
 	return nil
 }
@@ -455,7 +543,10 @@ func (s *Store) verifyEvidenceContext(ctx context.Context, recordID string, inde
 // A single Read already inside the OS may not be interruptible; callers
 // still reject the result at the next boundary.
 func copyContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
-	buf := make([]byte, 64*1024)
+	return copyContextBuf(ctx, dst, src, make([]byte, 64*1024))
+}
+
+func copyContextBuf(ctx context.Context, dst io.Writer, src io.Reader, buf []byte) (int64, error) {
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {

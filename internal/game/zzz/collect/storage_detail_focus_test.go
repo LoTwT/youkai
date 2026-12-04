@@ -40,12 +40,12 @@ func TestStorageFocusDetailRequest(t *testing.T) {
 	start := time.Now()
 	previous := start.Add(175 * time.Millisecond)
 	native := 20 * time.Millisecond
-	got := focusedStorageDetailRequest(previous, previous, native, start.Add(125*time.Millisecond), focusedDetailSpan, 2, 3)
-	if want := start.Add(182 * time.Millisecond); !got.After.Equal(want) {
+	got := focusedStorageDetailRequest(previous, previous, native, start.Add(155*time.Millisecond), focusedDetailSpan, 2, 3)
+	if want := start.Add(177 * time.Millisecond); !got.After.Equal(want) {
 		t.Fatalf("confirmation capture starts at %v, want %v", got.After.Sub(start), want.Sub(start))
 	}
 	got = focusedStorageDetailRequest(previous, previous, native, time.Time{}, 200*time.Millisecond, 0, 3)
-	if want := previous.Add(6 * time.Millisecond); !got.After.Equal(want) {
+	if want := previous.Add(4 * time.Millisecond); !got.After.Equal(want) {
 		t.Fatalf("transition capture starts at %v, want %v", got.After, want)
 	}
 	after := start.Add(205 * time.Millisecond)
@@ -55,11 +55,11 @@ func TestStorageFocusDetailRequest(t *testing.T) {
 	}
 	stableSince := previous.Add(-10 * time.Millisecond)
 	got = focusedStorageDetailRequest(previous, previous, native, stableSince, earlyDetailSpan, 2, 3)
-	if want := previous.Add(7 * time.Millisecond); !got.After.Equal(want) {
+	if want := previous.Add(0); !got.After.Equal(want) {
 		t.Fatalf("early confirmation starts at %v, want %v", got.After, want)
 	}
 	got = focusedStorageDetailRequest(previous, previous, 0, stableSince, earlyDetailSpan, 1, 3)
-	if want := previous.Add(6 * time.Millisecond); !got.After.Equal(want) {
+	if want := previous.Add(4 * time.Millisecond); !got.After.Equal(want) {
 		t.Fatalf("missing strict sample should be polled at %v, got %v", want, got.After)
 	}
 }

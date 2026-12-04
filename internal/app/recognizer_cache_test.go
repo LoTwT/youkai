@@ -207,7 +207,7 @@ func TestLineRecognizerVerifiesPixelsOnDigestMatch(t *testing.T) {
 	r := &lineRecognizer{
 		rec: stubOCRLineFunc(func(context.Context, image.Image) (recognition.Result, error) { return want, nil }),
 		cache: map[ocrLineKey]cachedOCRLine{
-			key: {pixels: "\x01\x00\x00\x00", result: recognition.Result{Text: "Other pixels"}},
+			key: {pixels: []byte{1, 0, 0, 0}, result: recognition.Result{Text: "Other pixels"}},
 		},
 	}
 	if got, err := r.recognizeLine(context.Background(), img); err != nil || got != want {
@@ -215,7 +215,7 @@ func TestLineRecognizerVerifiesPixelsOnDigestMatch(t *testing.T) {
 	}
 }
 
-func TestLineRecognizerClearsCacheOnOverflow(t *testing.T) {
+func TestLineRecognizerRotatesCacheGenerationsOnOverflow(t *testing.T) {
 	ctx := context.Background()
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	calls := 0
@@ -230,21 +230,35 @@ func TestLineRecognizerClearsCacheOnOverflow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := range 4096 {
+	for i := range ocrLineCacheCapacity {
 		recognize(i)
 	}
 	recognize(0)
-	if len(r.cache) != 4096 || calls != 4096 {
-		t.Fatalf("at capacity: entries = %d, calls = %d; want 4096 of each", len(r.cache), calls)
+	if len(r.cache) != ocrLineCacheCapacity || calls != ocrLineCacheCapacity {
+		t.Fatalf("at capacity: entries = %d, calls = %d; want %d of each", len(r.cache), calls, ocrLineCacheCapacity)
 	}
-	recognize(4096)
-	recognize(4096)
-	if len(r.cache) != 1 || calls != 4097 {
-		t.Fatalf("after overflow: entries = %d, calls = %d; want 1 entry and 4097 calls", len(r.cache), calls)
+	// Overflow rotates active generation into prevCache instead of wiping hot entries.
+	recognize(ocrLineCacheCapacity)
+	recognize(ocrLineCacheCapacity)
+	if len(r.cache) != 1 || len(r.prevCache) != ocrLineCacheCapacity || calls != ocrLineCacheCapacity+1 {
+		t.Fatalf("after first rotation: active=%d prev=%d calls=%d", len(r.cache), len(r.prevCache), calls)
+	}
+	// Hot key 0 is promoted from prevCache without re-running inference.
+	recognize(0)
+	if len(r.cache) != 2 || calls != ocrLineCacheCapacity+1 {
+		t.Fatalf("after promoting hot key: active=%d calls=%d; want 2 and %d", len(r.cache), calls, ocrLineCacheCapacity+1)
+	}
+	// Fill another full generation; cold key 1 is now evicted while promoted key 0 survives in prevCache.
+	for i := ocrLineCacheCapacity + 1; i < 2*ocrLineCacheCapacity; i++ {
+		recognize(i)
 	}
 	recognize(0)
-	if len(r.cache) != 2 || calls != 4098 {
-		t.Fatalf("after retrying evicted pixels: entries = %d, calls = %d; want 2 entries and 4098 calls", len(r.cache), calls)
+	if calls != 2*ocrLineCacheCapacity {
+		t.Fatalf("promoted hot key 0 missed after second rotation: calls=%d want %d", calls, 2*ocrLineCacheCapacity)
+	}
+	recognize(1)
+	if calls != 2*ocrLineCacheCapacity+1 {
+		t.Fatalf("cold key 1 was not evicted after two generations: calls=%d want %d", calls, 2*ocrLineCacheCapacity+1)
 	}
 }
 

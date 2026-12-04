@@ -2334,7 +2334,7 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		clickStart := time.Now()
 		var hold time.Duration
 		if focusedInput && preSelected == i-1 {
-			hold = 20 * time.Millisecond
+			hold = focusedClickHold
 		}
 		res := run.view.Dispatch(platform.InputOp{
 			Kind:     platform.InputClick,

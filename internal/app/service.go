@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -601,7 +602,7 @@ func (s *Service) Start(req StartRequest) (StartOutcome, error) {
 	kernel, err := scan.Start(scan.Config{
 		ID:       scan.ID(recordID),
 		Capacity: scanPipelineCapacity,
-		Workers:  1, // the first version runs one recognition worker
+		Workers:  recognitionWorkerCount(),
 		// The gate keeps the producer from preparing, and therefore from
 		// opening input, until the commit below admits the session and
 		// attaches the kernel the service can cancel.
@@ -1244,4 +1245,17 @@ func (s *Service) observeDisplayPosition(a *activeSession, position int) {
 	}
 	a.displayPosition = position
 	s.notifyLocked()
+}
+
+// recognitionWorkerCount sizes the concurrent OCR worker pool for a scan
+// session while leaving CPU headroom for the game process.
+func recognitionWorkerCount() int {
+	n := runtime.GOMAXPROCS(0) / 2
+	if n < 2 {
+		return 2
+	}
+	if n > 4 {
+		return 4
+	}
+	return n
 }

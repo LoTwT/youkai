@@ -230,7 +230,8 @@ func (s *Store) CommitSlotMerge(merge SlotMergeCommit) (revision int64, err erro
 		}
 	}
 	doc := cloneCheckpoint(&merge.Checkpoint)
-	for _, ev := range doc.Evidence {
+	for i := range doc.Evidence {
+		ev := doc.Evidence[i]
 		sourceID, ok := merge.EvidenceCopies[ev.ID]
 		if !ok {
 			continue
@@ -238,6 +239,9 @@ func (s *Store) CommitSlotMerge(merge SlotMergeCommit) (revision int64, err erro
 		if err := s.copyMergeEvidence(merge.RecordID, merge.SupplementID, sourceID, ev); err != nil {
 			return 0, err
 		}
+		// Merged evidence is written as a loose PNG under the destination record.
+		doc.Evidence[i].Pack = ""
+		doc.Evidence[i].Offset = 0
 		created = append(created, ev.ID)
 		state.pendingEvidence[ev.ID] = struct{}{}
 	}
@@ -258,7 +262,15 @@ func (s *Store) copyMergeEvidence(recordID, sourceRecord, sourceID string, ev Ev
 	if !validID(sourceID) || !validID(ev.ID) {
 		return ErrInvalidID
 	}
-	path := s.evidencePath(sourceRecord, sourceID)
+	var path string
+	if ev.Pack != "" {
+		if !validPackName(ev.Pack) || ev.Offset < 0 {
+			return fmt.Errorf("record: merge evidence %q has invalid pack location", sourceID)
+		}
+		path = s.evidencePackPath(sourceRecord, ev.Pack)
+	} else {
+		path = s.evidencePath(sourceRecord, sourceID)
+	}
 	unreadable, err := s.evidencePathUnreadableLocked(path)
 	if err != nil {
 		return err
@@ -270,13 +282,26 @@ func (s *Store) copyMergeEvidence(recordID, sourceRecord, sourceID string, ev Ev
 	if err != nil {
 		return err
 	}
+	var reader io.Reader = io.LimitReader(src, ev.ByteLength+1)
+	if ev.Pack != "" {
+		if ra, ok := src.(io.ReaderAt); ok {
+			reader = io.NewSectionReader(ra, ev.Offset, ev.ByteLength)
+		} else {
+			if ev.Offset > 0 {
+				if skipped, skipErr := io.CopyN(io.Discard, src, ev.Offset); skipErr != nil || skipped != ev.Offset {
+					return errors.Join(fmt.Errorf("record: merge evidence %q seek failed: %w", sourceID, skipErr), src.Close())
+				}
+			}
+			reader = io.LimitReader(src, ev.ByteLength)
+		}
+	}
 	dest := s.evidencePath(recordID, ev.ID)
 	dst, err := s.fs.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return errors.Join(err, src.Close())
 	}
 	hash := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(src, ev.ByteLength+1))
+	n, copyErr := io.Copy(io.MultiWriter(dst, hash), reader)
 	err = errors.Join(copyErr, src.Close(), dst.Close())
 	if err == nil && (n != ev.ByteLength || hex.EncodeToString(hash.Sum(nil)) != ev.SHA256) {
 		err = fmt.Errorf("record: merge evidence %q changed", sourceID)

@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"os"
-
 	"github.com/LoTwT/youkai/internal/record"
 	"github.com/egoist/mygo/ui"
 )
@@ -26,7 +24,7 @@ type FileEvidence struct {
 
 // Evidence implements EvidenceSource.
 func (f FileEvidence) Evidence(recordID, evidenceID string) (*ui.Bitmap, error) {
-	data, err := os.ReadFile(record.EvidencePath(f.Root, recordID, evidenceID))
+	data, err := record.ReadEvidence(f.Root, recordID, evidenceID)
 	if err != nil {
 		return nil, err
 	}

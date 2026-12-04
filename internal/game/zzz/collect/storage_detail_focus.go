@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	focusedDetailSpan  = 75 * time.Millisecond
-	earlyDetailSpan    = 35 * time.Millisecond
-	focusedDetailFloor = 180 * time.Millisecond
+	focusedDetailSpan  = 40 * time.Millisecond
+	earlyDetailSpan    = 25 * time.Millisecond
+	focusedDetailFloor = 0
+	focusedClickHold   = 12 * time.Millisecond
 )
 
 type storageBadgeAnchor struct {
@@ -140,9 +141,9 @@ func focusedStorageDetailRequest(after, previous time.Time, native time.Duration
 	if previous.IsZero() {
 		return platform.FrameRequest{After: after}
 	}
-	earliest := previous.Add(6 * time.Millisecond)
+	earliest := previous.Add(4 * time.Millisecond)
 	if !stableSince.IsZero() && have >= need-1 && span > 0 {
-		next := previous.Add(55 * time.Millisecond)
+		next := previous.Add(25 * time.Millisecond)
 		boundary := stableSince.Add(span + 2*time.Millisecond)
 		if boundary.Before(next) {
 			next = boundary

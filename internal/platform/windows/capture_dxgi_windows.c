@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct youkaidxgi {
     ID3D11Device *device;
@@ -164,14 +165,15 @@ static HRESULT read_regions(youkaidxgi *state, IDXGIResource *resource, UINT x, 
     if (FAILED(hr)) return hr;
     for (UINT i = 0; i < count; i++) {
         const youi_dxgi_tile tile = tiles[i];
+        const UINT w = tile.width;
         for (UINT row = tile.y; row < tile.y + tile.height; row++) {
-            const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)row * mapped.RowPitch + tile.x * 4;
+            const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)row * mapped.RowPitch + (size_t)tile.x * 4;
             uint8_t *dst = rgba + ((size_t)row * width + tile.x) * 4;
-            for (UINT col = 0; col < tile.width; col++, src += 4, dst += 4) {
-                dst[0] = src[2];
-                dst[1] = src[1];
-                dst[2] = src[0];
-                dst[3] = 255;
+            for (UINT col = 0; col < w; col++, src += 4, dst += 4) {
+                uint32_t p;
+                memcpy(&p, src, sizeof(p));
+                uint32_t out = (p & 0x0000FF00u) | ((p & 0x00FF0000u) >> 16) | ((p & 0x000000FFu) << 16) | 0xFF000000u;
+                memcpy(dst, &out, sizeof(out));
             }
         }
     }

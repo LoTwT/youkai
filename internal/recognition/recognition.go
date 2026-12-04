@@ -128,13 +128,12 @@ var ortEnv struct {
 // [Recognizer.Close]. The process-wide ONNX Runtime environment outlives
 // individual recognizers and is released by [Shutdown].
 //
-// Inference is serialized: the first release uses a single recognition worker
-// (docs/specs/scanner-architecture.md §3), so [Recognizer.Recognize] takes the
-// recognizer lock for the whole call and [Recognizer.Close] waits for any
-// in-flight call. Cancel in-flight calls through their context before closing
-// if that wait must be bounded.
+// Inference is concurrent-safe: [Recognizer.Recognize] holds a shared read
+// lock while [Recognizer.Close] takes the write lock to wait for every
+// in-flight call before destroying the ONNX Runtime session. Cancel in-flight
+// calls through their context before closing if that wait must be bounded.
 type Recognizer struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	closed     bool
 	session    *ort.DynamicAdvancedSession
 	inputName  string
@@ -357,8 +356,8 @@ func (r *Recognizer) Recognize(ctx context.Context, img image.Image) (Result, er
 	if img == nil {
 		return Result{}, fmt.Errorf("%w: image is nil", ErrInvalidImage)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if r.closed {
 		return Result{}, ErrClosed
 	}
@@ -380,27 +379,27 @@ func (r *Recognizer) Recognize(ctx context.Context, img image.Image) (Result, er
 		return Result{}, fmt.Errorf("recognition: creating run options: %w", err)
 	}
 
-	// Watch for cancellation while the (blocking) inference call runs. When
-	// ctx fires, set the terminate flag on this run's options; the inference
-	// call below then fails promptly. The watcher exits deterministically and
-	// is joined before any release, so Terminate can never race with
-	// RunOptions.Destroy. A fresh RunOptions per call keeps the sticky
-	// terminate flag from leaking into later runs.
-	runDone := make(chan struct{})
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		select {
-		case <-ctx.Done():
-			_ = runOpts.Terminate()
-		case <-runDone:
-		}
-	}()
+	// Watch for cancellation only when the caller passed a cancelable context.
+	var runDone, watchDone chan struct{}
+	if ctx.Done() != nil {
+		runDone = make(chan struct{})
+		watchDone = make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			select {
+			case <-ctx.Done():
+				_ = runOpts.Terminate()
+			case <-runDone:
+			}
+		}()
+	}
 
 	outputs := []ort.Value{nil} // let ORT allocate the dynamic-width output
 	runErr := r.session.RunWithOptions([]ort.Value{inputTensor}, outputs, runOpts)
-	close(runDone)
-	<-watchDone
+	if runDone != nil {
+		close(runDone)
+		<-watchDone
+	}
 
 	if runErr != nil {
 		inputTensor.Destroy()
@@ -413,6 +412,9 @@ func (r *Recognizer) Recognize(ctx context.Context, img image.Image) (Result, er
 
 	out, ok := outputs[0].(*ort.Tensor[float32])
 	if !ok {
+		if outputs[0] != nil {
+			_ = outputs[0].Destroy()
+		}
 		inputTensor.Destroy()
 		runOpts.Destroy()
 		return Result{}, fmt.Errorf("recognition: unexpected output value type %T", outputs[0])

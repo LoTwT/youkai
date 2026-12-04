@@ -401,12 +401,15 @@ func (r *ResourceRef) validate() error {
 }
 
 // EvidenceFile is one evidence image as the checkpoint index declares it:
-// the file below evidence/ must carry exactly this size and digest before
-// a generation may reference it, and recovery re-checks both.
+// either a loose file evidence/<id>.png (Pack == "") or a byte slice inside
+// an append-only pack file evidence/<Pack> starting at Offset. Recovery
+// re-checks both size and digest.
 type EvidenceFile struct {
 	ID         string `json:"id"`
 	ByteLength int64  `json:"byteLength"`
 	SHA256     string `json:"sha256"`
+	Pack       string `json:"pack,omitempty"`
+	Offset     int64  `json:"offset,omitempty"`
 }
 
 // SessionShell is the session's bookkeeping as every checkpoint carries
@@ -795,6 +798,18 @@ func (cp *Checkpoint) validateEvidenceIndex() error {
 		}
 		if !isSHA256Hex(ev.SHA256) {
 			return fmt.Errorf("evidence entry %q has a malformed digest", ev.ID)
+		}
+		if ev.Pack == "" {
+			if ev.Offset != 0 {
+				return fmt.Errorf("evidence entry %q declares offset %d without a pack file", ev.ID, ev.Offset)
+			}
+		} else {
+			if !validPackName(ev.Pack) {
+				return fmt.Errorf("evidence entry %q has invalid pack %q", ev.ID, ev.Pack)
+			}
+			if ev.Offset < 0 || ev.Offset+ev.ByteLength <= ev.Offset {
+				return fmt.Errorf("evidence entry %q has invalid pack offset %d", ev.ID, ev.Offset)
+			}
 		}
 		index[ev.ID] = struct{}{}
 	}

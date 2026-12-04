@@ -73,11 +73,19 @@ type recordState struct {
 	// completed writes and fully loaded generations. Retention consults
 	// it to decide which older generation is worth keeping.
 	valid map[int64]bool
-	// pendingEvidence names the evidence files whose contents or
+	// pendingEvidence names the loose evidence files whose contents or
 	// directory entry this process has not synced yet. A checkpoint save
 	// syncs the ones it cites before writing the generation; a failed
 	// sync leaves them here for the retry.
 	pendingEvidence map[string]struct{}
+	// pendingPacks names the append-only pack files in evidence/ whose
+	// latest appends have not been synced yet.
+	pendingPacks map[string]struct{}
+	// packLoaded reports whether packSize and packedIDs mirror the current
+	// on-disk default pack file for this record.
+	packLoaded bool
+	packSize   int64
+	packedIDs  map[string]packSpan
 }
 
 var (
@@ -151,6 +159,8 @@ func (s *Store) state(id string) *recordState {
 		st = &recordState{
 			valid:           make(map[int64]bool),
 			pendingEvidence: make(map[string]struct{}),
+			pendingPacks:    make(map[string]struct{}),
+			packedIDs:       make(map[string]packSpan),
 		}
 		s.records[id] = st
 	}

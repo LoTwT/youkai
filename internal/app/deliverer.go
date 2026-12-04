@@ -28,10 +28,10 @@ const checkpointBatchSize = 16
 const pipelinedCheckpointBatchSize = 64
 
 // scanPipelineCapacity is the bounded pipeline's capacity: the number of
-// observations admitted but not yet terminal. The first version keeps it
-// small, per the architecture's bounded-queue constraint; the value is a
-// starting point to tune from M2 measurements.
-const scanPipelineCapacity = 4
+// observations admitted but not yet terminal. Sized to keep capture from
+// stalling behind concurrent OCR and evidence packing while keeping memory
+// strictly bounded.
+const scanPipelineCapacity = 32
 
 // recordStore is the persistence surface the application service needs.
 // Production is *record.Store; the seam exists so service tests can
@@ -351,8 +351,7 @@ func (d *recordDeliverer) buildAdmitted(seq scan.Seq, observation any, timing *e
 				return
 			}
 			if useBatch {
-				data, err := encodeEvidence(img, timing)
-				batch = append(batch, queuedEvidenceWrite{input: record.EvidenceWrite{ID: id, PNG: data}, encodeErr: err})
+				batch = append(batch, queuedEvidenceWrite{id: id, img: img})
 				return
 			}
 			add(d.writeEvidence(id, img, timing))
@@ -376,13 +375,62 @@ type evidenceWriteTiming struct {
 }
 
 type queuedEvidenceWrite struct {
+	id        string
+	img       image.Image
 	input     record.EvidenceWrite
 	encodeErr error
 }
 
-// writeEvidenceBatch keeps per-crop results and the original first-error
-// ordering, even when later images encode or write successfully.
+type pngBufferPool struct {
+	pool sync.Pool
+}
+
+func (p *pngBufferPool) Get() *png.EncoderBuffer {
+	if v := p.pool.Get(); v != nil {
+		return v.(*png.EncoderBuffer)
+	}
+	return nil
+}
+
+func (p *pngBufferPool) Put(b *png.EncoderBuffer) {
+	if b != nil {
+		p.pool.Put(b)
+	}
+}
+
+var evidencePNGPool pngBufferPool
+
+// writeEvidenceBatch encodes crops in parallel with fast PNG compression and
+// appends them to the record's evidence pack in one write while preserving
+// per-crop result and first-error ordering.
 func (d *recordDeliverer) writeEvidenceBatch(store *record.Store, entries []queuedEvidenceWrite, timing *evidenceWriteTiming, add func(record.EvidenceFile, error)) {
+	if len(entries) == 0 {
+		return
+	}
+	var encodeStart time.Time
+	if timing != nil {
+		encodeStart = time.Now()
+	}
+	if len(entries) == 1 {
+		data, err := encodeEvidenceBytes(entries[0].img)
+		entries[0].input = record.EvidenceWrite{ID: entries[0].id, PNG: data}
+		entries[0].encodeErr = err
+	} else {
+		var wg sync.WaitGroup
+		for i := range entries {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				data, err := encodeEvidenceBytes(entries[idx].img)
+				entries[idx].input = record.EvidenceWrite{ID: entries[idx].id, PNG: data}
+				entries[idx].encodeErr = err
+			}(i)
+		}
+		wg.Wait()
+	}
+	if timing != nil {
+		timing.encode += time.Since(encodeStart)
+	}
 	inputs := make([]record.EvidenceWrite, 0, len(entries))
 	for _, e := range entries {
 		if e.encodeErr == nil {
@@ -393,7 +441,7 @@ func (d *recordDeliverer) writeEvidenceBatch(store *record.Store, entries []queu
 	if timing != nil {
 		phase = time.Now()
 	}
-	results := store.WriteEvidenceBatch(d.recordID, inputs)
+	results := store.WriteEvidencePackBatch(d.recordID, inputs)
 	if timing != nil {
 		timing.store += time.Since(phase)
 		timing.writes += len(inputs)
@@ -409,20 +457,28 @@ func (d *recordDeliverer) writeEvidenceBatch(store *record.Store, entries []queu
 	}
 }
 
-func encodeEvidence(img image.Image, timing *evidenceWriteTiming) ([]byte, error) {
+func encodeEvidenceBytes(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
+	enc := png.Encoder{
+		CompressionLevel: png.BestSpeed,
+		BufferPool:       &evidencePNGPool,
+	}
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("encode evidence: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+func encodeEvidence(img image.Image, timing *evidenceWriteTiming) ([]byte, error) {
 	var phase time.Time
 	if timing != nil {
 		phase = time.Now()
 	}
-	encodeErr := png.Encode(&buf, img)
+	data, err := encodeEvidenceBytes(img)
 	if timing != nil {
 		timing.encode += time.Since(phase)
 	}
-	if encodeErr != nil {
-		return nil, fmt.Errorf("encode evidence: %w", encodeErr)
-	}
-	return buf.Bytes(), nil
+	return data, err
 }
 
 func (d *recordDeliverer) writeEvidence(id string, img image.Image, timing *evidenceWriteTiming) (record.EvidenceFile, error) {
@@ -454,6 +510,8 @@ func finishEvidenceWrite(id string, data []byte, ev record.EvidenceFile, err err
 			ID:         id,
 			ByteLength: int64(len(data)),
 			SHA256:     hex.EncodeToString(sum[:]),
+			Pack:       ev.Pack,
+			Offset:     ev.Offset,
 		}
 	} else if err != nil {
 		return record.EvidenceFile{}, fmt.Errorf("write evidence %s: %w", id, err)

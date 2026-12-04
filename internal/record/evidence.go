@@ -140,7 +140,23 @@ func (s *Store) writeEvidenceLocked(recordID string, input EvidenceWrite) (Evide
 // the failed attempt made them durable. Callers hold mu.
 func (s *Store) syncEvidenceLocked(recordID string, state *recordState, index []EvidenceFile) error {
 	var synced []string
+	var syncedPacks []string
+	seenPacks := make(map[string]struct{})
 	for _, ev := range index {
+		if ev.Pack != "" {
+			if _, already := seenPacks[ev.Pack]; already {
+				continue
+			}
+			seenPacks[ev.Pack] = struct{}{}
+			if _, ok := state.pendingPacks[ev.Pack]; !ok {
+				continue
+			}
+			if err := s.syncPackFile(recordID, ev.Pack); err != nil {
+				return fmt.Errorf("sync evidence pack %q: %w", ev.Pack, err)
+			}
+			syncedPacks = append(syncedPacks, ev.Pack)
+			continue
+		}
 		if _, ok := state.pendingEvidence[ev.ID]; !ok {
 			continue
 		}
@@ -149,7 +165,7 @@ func (s *Store) syncEvidenceLocked(recordID string, state *recordState, index []
 		}
 		synced = append(synced, ev.ID)
 	}
-	if len(synced) == 0 {
+	if len(synced) == 0 && len(syncedPacks) == 0 {
 		return nil
 	}
 	if err := s.fs.SyncDir(s.evidenceDir(recordID)); err != nil {
@@ -157,6 +173,9 @@ func (s *Store) syncEvidenceLocked(recordID string, state *recordState, index []
 	}
 	for _, id := range synced {
 		delete(state.pendingEvidence, id)
+	}
+	for _, pack := range syncedPacks {
+		delete(state.pendingPacks, pack)
 	}
 	return nil
 }

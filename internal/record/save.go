@@ -146,7 +146,7 @@ func (s *Store) writeGeneration(recordID string, state *recordState, doc *Checkp
 	if err := s.syncEvidenceLocked(recordID, state, doc.Evidence); err != nil {
 		return 0, fmt.Errorf("record: save checkpoint of %q: %w", recordID, err)
 	}
-	data, err := json.MarshalIndent(doc, "", "  ")
+	data, err := json.Marshal(doc)
 	if err != nil {
 		return 0, fmt.Errorf("record: save checkpoint of %q: encode: %w", recordID, err)
 	}
@@ -181,7 +181,29 @@ func (s *Store) writeGeneration(recordID string, state *recordState, doc *Checkp
 // two is outside the single-writer model and can only ever surface as a
 // recovery failure, never as a silent one.
 func (s *Store) checkEvidenceOnDisk(recordID string, index []EvidenceFile) error {
+	var packSizes map[string]int64
 	for _, ev := range index {
+		if ev.Pack != "" {
+			if packSizes == nil {
+				packSizes = make(map[string]int64, 2)
+			}
+			size, checked := packSizes[ev.Pack]
+			if !checked {
+				info, err := s.fs.Stat(s.evidencePackPath(recordID, ev.Pack))
+				if err != nil {
+					return fmt.Errorf("evidence pack %q is not on disk: %w", ev.Pack, err)
+				}
+				if !info.Mode().IsRegular() {
+					return fmt.Errorf("evidence pack %q is not a regular file", ev.Pack)
+				}
+				size = info.Size()
+				packSizes[ev.Pack] = size
+			}
+			if ev.Offset+ev.ByteLength > size {
+				return fmt.Errorf("evidence %q exceeds pack %q size %d (need %d)", ev.ID, ev.Pack, size, ev.Offset+ev.ByteLength)
+			}
+			continue
+		}
 		info, err := s.fs.Stat(s.evidencePath(recordID, ev.ID))
 		if err != nil {
 			return fmt.Errorf("evidence %q is not on disk: %w", ev.ID, err)
