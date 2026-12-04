@@ -10,10 +10,12 @@ import (
 )
 
 const (
-	focusedDetailSpan  = 40 * time.Millisecond
-	earlyDetailSpan    = 25 * time.Millisecond
-	focusedDetailFloor = 0
-	focusedClickHold   = 12 * time.Millisecond
+	focusedDetailSpan      = 24 * time.Millisecond
+	earlyDetailSpan        = 12 * time.Millisecond
+	focusedDetailFloor     = 0
+	focusedClickHold       = 6 * time.Millisecond
+	earlyDetailTextMax     = 0.25
+	earlyFullDetailTextMax = 1.5
 )
 
 type storageBadgeAnchor struct {
@@ -53,6 +55,18 @@ func (m *PixelMatcher) storageTextWithin(before, after *image.RGBA, tolerance fl
 	return true
 }
 
+// earlyDetailTextTolerance selects the consecutive-frame per-band MAD limit
+// for early confirmation. A complete four-substat layout cannot hide a late
+// fourth substat behind a fading band, so it tolerates minor alpha-tail
+// brightening while three-substat and single-line transitions keep the strict
+// 0.25 limit.
+func earlyDetailTextTolerance(quickFrame bool, detail *DetailEvidence) float64 {
+	if quickFrame && detail != nil && detail.Substats == 4 {
+		return earlyFullDetailTextMax
+	}
+	return earlyDetailTextMax
+}
+
 func (m *PixelMatcher) storageDetailLinesReady(img *image.RGBA, detail *DetailEvidence) bool {
 	if img == nil || !decidableDisc(detail) {
 		return false
@@ -71,13 +85,14 @@ func (m *PixelMatcher) storageDetailLinesReady(img *image.RGBA, detail *DetailEv
 func (run *inventoryRun) focusedStorageAnchor(m *PixelMatcher, pre platform.Frame, target int) *storageBadgeAnchor {
 	list := run.listMatch.List
 	if !run.inv.focusedStorageDetail || m == nil || !m.valid || !m.fastBeforeClick || !m.frameFits(pre) ||
-		pre.Reused || run.ledger == nil || !run.rangeProof.Verified || !run.filterActive || run.lastScrollEvidence != "" ||
+		pre.Reused || run.ledger == nil || !run.rangeProof.Verified || !run.filterActive ||
 		list == nil || len(list.Occupied) != len(m.L.Slots) || len(list.Positions) != len(m.L.Slots) ||
 		target <= 0 || target >= len(m.L.Slots) || list.Selected != target-1 {
 		return nil
 	}
-	// Clicking the first cell of the bottom row can move the viewport.
-	if target == len(m.L.Slots)-m.L.Columns {
+	// Clicking the first cell of the bottom row can auto-scroll the viewport
+	// until the list is already at the bottom.
+	if target == len(m.L.Slots)-m.L.Columns && !list.Bottom {
 		return nil
 	}
 	return &storageBadgeAnchor{frame: pre, list: list, target: target}
@@ -141,9 +156,9 @@ func focusedStorageDetailRequest(after, previous time.Time, native time.Duration
 	if previous.IsZero() {
 		return platform.FrameRequest{After: after}
 	}
-	earliest := previous.Add(4 * time.Millisecond)
+	earliest := previous.Add(3 * time.Millisecond)
 	if !stableSince.IsZero() && have >= need-1 && span > 0 {
-		next := previous.Add(25 * time.Millisecond)
+		next := previous.Add(12 * time.Millisecond)
 		boundary := stableSince.Add(span + 2*time.Millisecond)
 		if boundary.Before(next) {
 			next = boundary

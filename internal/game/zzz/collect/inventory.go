@@ -644,6 +644,8 @@ func (inv *Inventory) Collect(ctx context.Context, sess platform.Session, h *sca
 		h:    h,
 		geo:  inv.boundGeometry,
 	}
+	run.startDiagnostics()
+	defer run.closeDiagnostics()
 	if inv.storagePage() {
 		return run.runStorage(ctx)
 	}
@@ -742,6 +744,8 @@ type inventoryRun struct {
 	// positions. Neither counter feeds a navigation decision.
 	diagnosticOKManifests int
 	diagnosticOKImages    int
+	diagQueue             chan func()
+	diagDone              chan struct{}
 	// pageUnknownTrace is a QA-only in-memory ring for the first
 	// PageUnknown rejection inside a normal storage target wait. Normal
 	// builds use an empty no-op type.
@@ -4004,10 +4008,11 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			if samePane && focus != nil {
 				samePane = mPixels != nil && mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) && lineChanged == lineStable
 			}
+			earlyTextMax := earlyDetailTextTolerance(quickFrame, m.Detail)
 			switch {
 			case !quickFrame && !lineChanged:
 				earlyFrames = 0
-			case !samePane || earlyFrames == 0 || !mPixels.storageTextWithin(last.Image, f.Image, 0.25):
+			case !samePane || earlyFrames == 0 || !mPixels.storageTextWithin(last.Image, f.Image, earlyTextMax):
 				earlyFrames, earlySince = 1, f.ArrivedAt
 			default:
 				earlyFrames++
@@ -4293,14 +4298,32 @@ func (run *inventoryRun) scroll(ctx context.Context) (err error) {
 // currentList takes the current list frame — the latest content, fresh or
 // idle-reused — and requires a usable warehouse verdict on it.
 func (run *inventoryRun) currentList(ctx context.Context) (platform.Frame, error) {
-	f, err := run.view.Frame(ctx, platform.FrameRequest{After: run.lastArrived})
+	readFrame := run.view.Frame
+	matchFrame := run.matchFrame
+	if run.inv.storagePage() && run.inv.fastStorageScroll {
+		if matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher); ok {
+			region := matcher.scrollEvidenceRegion
+			if capture, ok := run.view.(platform.RegionFramer); ok &&
+				matcher.valid && !region.Empty() && region.In(run.lastFrame.Content) {
+				fast := *matcher.PixelMatcher
+				fast.fastCardBadges = true
+				readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+					return capture.FrameRegion(ctx, req, region)
+				}
+				matchFrame = func(f platform.Frame) (PageMatch, error) {
+					return run.checkMatchedFrame(f, fast.Match(f))
+				}
+			}
+		}
+	}
+	f, err := readFrame(ctx, platform.FrameRequest{After: run.lastArrived})
 	if err != nil {
 		return platform.Frame{}, wrapObservationErr(err)
 	}
 	if f.Geometry != run.geo {
 		return platform.Frame{}, run.geometryChanged(f)
 	}
-	m, err := run.matchFrame(f)
+	m, err := matchFrame(f)
 	if err != nil {
 		return platform.Frame{}, err
 	}

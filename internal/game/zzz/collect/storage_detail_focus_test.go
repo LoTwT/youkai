@@ -5,6 +5,8 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -41,11 +43,17 @@ func TestStorageFocusDetailRequest(t *testing.T) {
 	previous := start.Add(175 * time.Millisecond)
 	native := 20 * time.Millisecond
 	got := focusedStorageDetailRequest(previous, previous, native, start.Add(155*time.Millisecond), focusedDetailSpan, 2, 3)
-	if want := start.Add(177 * time.Millisecond); !got.After.Equal(want) {
+	// stableSince + focusedDetailSpan + 2ms = start+181ms, earlier than previous+12ms (start+187ms);
+	// minus native (20ms) gives start+161ms, clamped up to after (previous = start+175ms).
+	if want := previous; !got.After.Equal(want) {
 		t.Fatalf("confirmation capture starts at %v, want %v", got.After.Sub(start), want.Sub(start))
 	}
+	got = focusedStorageDetailRequest(previous, previous, 2*time.Millisecond, start.Add(155*time.Millisecond), focusedDetailSpan, 2, 3)
+	if want := start.Add(179 * time.Millisecond); !got.After.Equal(want) {
+		t.Fatalf("low-native confirmation capture starts at %v, want %v", got.After.Sub(start), want.Sub(start))
+	}
 	got = focusedStorageDetailRequest(previous, previous, native, time.Time{}, 200*time.Millisecond, 0, 3)
-	if want := previous.Add(4 * time.Millisecond); !got.After.Equal(want) {
+	if want := previous.Add(3 * time.Millisecond); !got.After.Equal(want) {
 		t.Fatalf("transition capture starts at %v, want %v", got.After, want)
 	}
 	after := start.Add(205 * time.Millisecond)
@@ -55,16 +63,16 @@ func TestStorageFocusDetailRequest(t *testing.T) {
 	}
 	stableSince := previous.Add(-10 * time.Millisecond)
 	got = focusedStorageDetailRequest(previous, previous, native, stableSince, earlyDetailSpan, 2, 3)
-	if want := previous.Add(0); !got.After.Equal(want) {
+	if want := previous; !got.After.Equal(want) {
 		t.Fatalf("early confirmation starts at %v, want %v", got.After, want)
 	}
 	got = focusedStorageDetailRequest(previous, previous, 0, stableSince, earlyDetailSpan, 1, 3)
-	if want := previous.Add(4 * time.Millisecond); !got.After.Equal(want) {
+	if want := previous.Add(3 * time.Millisecond); !got.After.Equal(want) {
 		t.Fatalf("missing strict sample should be polled at %v, got %v", want, got.After)
 	}
 }
 
-func TestStorageFocusRowStartRequiresAdjacentSelectionWithoutScroll(t *testing.T) {
+func TestStorageFocusRowStartRequiresAdjacentSelection(t *testing.T) {
 	m := newPixelMatcher(StorageLayout(), StorageCalibration(), storageconfig.WindowsSettings())
 	target := m.L.Columns
 	list := &ListEvidence{
@@ -84,15 +92,20 @@ func TestStorageFocusRowStartRequiresAdjacentSelectionWithoutScroll(t *testing.T
 		t.Fatal("focused attribution should allow the adjacent row start in the same viewport")
 	}
 	run.lastScrollEvidence = "committed visible rows"
-	if run.focusedStorageAnchor(m, pre, target) != nil {
-		t.Fatal("the first target after a scroll must still use the ordinary path")
+	if run.focusedStorageAnchor(m, pre, target) == nil {
+		t.Fatal("a verified post-scroll adjacent target should be allowed to use focused attribution")
 	}
 	run.lastScrollEvidence = ""
 	bottomStart := len(m.L.Slots) - m.L.Columns
 	list.Selected = bottomStart - 1
 	if run.focusedStorageAnchor(m, pre, bottomStart) != nil {
-		t.Fatal("the first target in the bottom visible row must still use the ordinary path")
+		t.Fatal("the first target in the bottom visible row must stay on the ordinary path before bottom")
 	}
+	list.Bottom = true
+	if run.focusedStorageAnchor(m, pre, bottomStart) == nil {
+		t.Fatal("the first target in the bottom visible row should allow focused attribution once at bottom")
+	}
+	list.Bottom = false
 	list.Selected = target - 1
 	list.Selected--
 	if run.focusedStorageAnchor(m, pre, target) != nil {
@@ -358,5 +371,98 @@ func TestStoragePreClickUsesSupportedRegionsAndFullFrameFallback(t *testing.T) {
 				t.Fatal("pre-click capture changed the page verdict")
 			}
 		})
+	}
+}
+
+func TestStorageFocusFadeTailToleranceOnlyAppliesToFourSubstats(t *testing.T) {
+	m := NewPixelMatcher(StorageLayout(), StorageCalibration())
+	four := &DetailEvidence{Quality: QualityS, Substats: 4}
+	three := &DetailEvidence{Quality: QualityS, Substats: 3}
+	if got := earlyDetailTextTolerance(true, four); got != earlyFullDetailTextMax {
+		t.Fatalf("quick 4-substat tolerance = %v, want %v", got, earlyFullDetailTextMax)
+	}
+	if got := earlyDetailTextTolerance(false, four); got != earlyDetailTextMax {
+		t.Fatalf("non-quick 4-substat tolerance = %v, want %v", got, earlyDetailTextMax)
+	}
+	if got := earlyDetailTextTolerance(true, three); got != earlyDetailTextMax {
+		t.Fatalf("quick 3-substat tolerance = %v, want %v", got, earlyDetailTextMax)
+	}
+	if got := earlyDetailTextTolerance(true, nil); got != earlyDetailTextMax {
+		t.Fatalf("nil detail tolerance = %v, want %v", got, earlyDetailTextMax)
+	}
+
+	// Verify a minor +1 luma fade-tail step (~0.5 MAD across half the band)
+	// passes the 4-substat tolerance but fails the strict 3-substat tolerance.
+	a := image.NewRGBA(m.L.Content)
+	b := image.NewRGBA(m.L.Content)
+	for _, line := range m.L.DetailLines {
+		draw.Draw(a, line.Rect, image.NewUniform(color.RGBA{R: 200, G: 200, B: 200, A: 255}), image.Point{}, draw.Src)
+		draw.Draw(b, line.Rect, image.NewUniform(color.RGBA{R: 200, G: 200, B: 200, A: 255}), image.Point{}, draw.Src)
+		half := line.Rect
+		half.Max.X = half.Min.X + half.Dx()/2
+		draw.Draw(b, half, image.NewUniform(color.RGBA{R: 201, G: 201, B: 201, A: 255}), image.Point{}, draw.Src)
+	}
+	if !m.storageTextWithin(a, b, earlyDetailTextTolerance(true, four)) {
+		t.Fatal("minor fade-tail brightening should pass 4-substat early tolerance")
+	}
+	if m.storageTextWithin(a, b, earlyDetailTextTolerance(true, three)) {
+		t.Fatal("minor fade-tail brightening must not pass strict 3-substat early tolerance")
+	}
+}
+
+func TestStorageCurrentListUsesFastScrollRegion(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	m := storagePixelMatcher(inv.Matcher)
+	full := storageSelectedPatternFrame(inv.Layout, 1, 0, 1, 300, 323)
+	full.ArrivedAt = time.Now()
+	next := storageSelectedPatternFrame(inv.Layout, 2, 0, 1, 300, 323)
+	next.ArrivedAt = full.ArrivedAt.Add(10 * time.Millisecond)
+	regionView := &scrollFastRegionView{storageReviewFrames: &storageReviewFrames{frames: []platform.Frame{next}}}
+	preMatch := m.Match(full)
+	run := inventoryRun{
+		inv: inv, view: regionView, geo: full.Geometry, filterActive: true,
+		listMatch: preMatch, lastFrame: full, lastArrived: full.ArrivedAt,
+		rangeProof: positionRange{Verified: true},
+	}
+	run.ledger = run.newStorageLedger(preMatch, full.ID)
+	got, err := run.currentList(t.Context())
+	if err != nil {
+		t.Fatalf("currentList failed: %v", err)
+	}
+	if got.Image.Bounds() != m.scrollEvidenceRegion {
+		t.Fatalf("currentList captured %v, want scrollEvidenceRegion %v", got.Image.Bounds(), m.scrollEvidenceRegion)
+	}
+}
+
+func TestScrollOKDiagnosticAsyncDrain(t *testing.T) {
+	dir := t.TempDir()
+	l := StorageLayout()
+	before := platform.Frame{ID: 10, Content: l.Content, Image: image.NewRGBA(l.Content), ArrivedAt: time.Now()}
+	after := platform.Frame{ID: 12, Content: l.Content, Image: image.NewRGBA(l.Content), ArrivedAt: before.ArrivedAt.Add(50 * time.Millisecond)}
+	run := &inventoryRun{
+		inv:      &Inventory{Layout: l, DiagnosticDir: dir},
+		position: 1,
+		viewport: 2,
+	}
+	run.startDiagnostics()
+	run.dumpScrollTrace("scroll-ok", 1, scrollOutcome{displaced: true, settled: true, settleFrameID: 12}, before, after, nil, after, true, true)
+	run.closeDiagnostics()
+	if run.diagQueue != nil || run.diagDone != nil {
+		t.Fatal("closeDiagnostics must clear worker channels")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("diagnostic dirs = %d, want 1", len(entries))
+	}
+	manifestPath := filepath.Join(dir, entries[0].Name(), "manifest.json")
+	if _, err := os.Stat(manifestPath); err != nil {
+		t.Fatalf("expected drained scroll-ok manifest at %s: %v", manifestPath, err)
 	}
 }
