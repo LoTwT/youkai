@@ -160,3 +160,38 @@ func TestStorageThreeRowShortStepLostRecheckDoesNotComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestStorageDefersBottomRowUntilBottom(t *testing.T) {
+	game := storageThreeRowGame(7, 7*9)
+	observations, _ := runStorageThreeRowFlow(t, game)
+	if observations != 63 {
+		t.Fatalf("admitted %d cards, want 63", observations)
+	}
+	sawDownScroll := false
+	bottomClicksBeforeScroll := 0
+	bottomClicksAfterScroll := 0
+	for _, op := range game.opsSnapshot()[6:] {
+		if op.Kind == platform.InputScroll && op.WheelSteps < 0 {
+			sawDownScroll = true
+			continue
+		}
+		if op.Kind != platform.InputClick {
+			continue
+		}
+		slot := game.slotAt(op.At)
+		if slot < 27 {
+			continue
+		}
+		if !sawDownScroll {
+			bottomClicksBeforeScroll++
+		} else {
+			bottomClicksAfterScroll++
+		}
+	}
+	if bottomClicksBeforeScroll != 0 {
+		t.Fatalf("clicked %d bottom-row slot(s) before reaching bottom; want 0 to avoid game auto-scroll", bottomClicksBeforeScroll)
+	}
+	if bottomClicksAfterScroll != 9 {
+		t.Fatalf("clicked %d bottom-row slot(s) at bottom, want 9", bottomClicksAfterScroll)
+	}
+}

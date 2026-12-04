@@ -220,7 +220,7 @@ func (run *inventoryRun) collectStorageList(ctx context.Context) error {
 				"collect: drive storage: the list no longer shows the calibrated 9x4 page: %s",
 				run.listMatch.Evidence))
 		}
-		i := run.nextSlot()
+		i := run.nextStorageSlot()
 		if i < 0 {
 			if run.listMatch.List.Bottom {
 				// Every bottom handoff still gets the independent one-detent
@@ -270,6 +270,30 @@ func (run *inventoryRun) collectStorageList(ctx context.Context) error {
 			return positionIncomplete("detail", err)
 		}
 	}
+}
+
+// nextStorageSlot returns the next unresolved slot in reading order.
+// While the drive-storage list is not yet at the bottom, the bottom row
+// (slots len-Columns..len-1) is deferred until a scroll lifts it into the
+// upper rows, because clicking a bottom-row card can trigger the game's own
+// auto-scroll and shift the viewport underneath detail recovery. Because
+// every verified scroll advances at most Rows-1 rows, the deferred bottom
+// row always remains visible after the scroll and is visited there; once
+// List.Bottom is true, the list cannot scroll further and the bottom row is
+// visited in place.
+func (run *inventoryRun) nextStorageSlot() int {
+	cells := run.ledger.visible()
+	limit := len(cells)
+	if run.listMatch.List != nil && !run.listMatch.List.Bottom &&
+		run.inv.Layout.Rows > 1 && run.inv.Layout.Columns > 0 && limit > run.inv.Layout.Columns {
+		limit -= run.inv.Layout.Columns
+	}
+	for i := 0; i < limit; i++ {
+		if cells[i].State == slotUnresolved {
+			return i
+		}
+	}
+	return -1
 }
 
 func (run *inventoryRun) topFlingBound() int {
