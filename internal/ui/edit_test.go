@@ -500,8 +500,8 @@ func TestDraftRejectsInvalidPresentValues(t *testing.T) {
 
 func TestCatalogChoicesCoverTheFixedTables(t *testing.T) {
 	sets := setChoices(nil)
-	if len(sets) != 31 {
-		t.Fatalf("set choices = %d, want the unread option and 30 sets", len(sets))
+	if len(sets) != 33 {
+		t.Fatalf("set choices = %d, want the unread option and 32 sets", len(sets))
 	}
 	agents := agentChoices(nil)
 	if len(agents) != 61 {
