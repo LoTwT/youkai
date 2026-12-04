@@ -9,11 +9,15 @@ import (
 	"github.com/LoTwT/youkai/internal/scan"
 )
 
-// storageWheelStep is the normal advance input for the three-row candidate:
-// three wheel detents. The matcher still verifies the actual 1/2/3-row
-// displacement from overlap, selection and thumb evidence; the detent count
-// is an input hypothesis, not evidence.
-const storageWheelStep = -3
+// storageWheelStep is the normal advance input for drive storage: two wheel
+// detents. Advancing two rows lifts the previously deferred bottom row
+// (row 3) into row 1 (a middle row) while placing already-visited row 2 into
+// row 0, so neither top-row (!Top) nor bottom-row (!Bottom) cards are ever
+// clicked mid-list where the game's ScrollRect auto-scrolls the viewport.
+// The matcher still verifies the actual 1/2/3-row displacement from overlap,
+// selection and thumb evidence; the detent count is an input hypothesis, not
+// evidence.
+const storageWheelStep = -2
 
 // storageBottomStep is the independent end recheck. It stays one detent so
 // the last full three-row advance gets the same small final probe as v8.

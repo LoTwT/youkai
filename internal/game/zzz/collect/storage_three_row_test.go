@@ -39,7 +39,7 @@ func TestStorageThreeRowFullStepThenOneDetentBottom(t *testing.T) {
 	if observations != 63 {
 		t.Fatalf("admitted %d cards, want 63", observations)
 	}
-	checkStorageActions(t, game, game.opsSnapshot(), 62, 1, 1)
+	checkStorageActions(t, game, game.opsSnapshot(), 62, 2, 1)
 	if len(scope.Positions) != 6 {
 		t.Fatalf("positions = %d, want 6", len(scope.Positions))
 	}
@@ -167,31 +167,38 @@ func TestStorageDefersBottomRowUntilBottom(t *testing.T) {
 	if observations != 63 {
 		t.Fatalf("admitted %d cards, want 63", observations)
 	}
-	sawDownScroll := false
-	bottomClicksBeforeScroll := 0
-	bottomClicksAfterScroll := 0
+	downScrolls := 0
+	topClicksAfterScroll := 0
+	bottomClicksBeforeBottom := 0
+	bottomClicksAtBottom := 0
 	for _, op := range game.opsSnapshot()[6:] {
 		if op.Kind == platform.InputScroll && op.WheelSteps < 0 {
-			sawDownScroll = true
+			downScrolls++
 			continue
 		}
 		if op.Kind != platform.InputClick {
 			continue
 		}
 		slot := game.slotAt(op.At)
-		if slot < 27 {
-			continue
+		if downScrolls > 0 && slot < 9 {
+			topClicksAfterScroll++
 		}
-		if !sawDownScroll {
-			bottomClicksBeforeScroll++
-		} else {
-			bottomClicksAfterScroll++
+		if slot >= 27 {
+			// With 7 rows (maxTop=3) and 2-row advances, bottom is reached after 2 down scrolls.
+			if downScrolls < 2 {
+				bottomClicksBeforeBottom++
+			} else {
+				bottomClicksAtBottom++
+			}
 		}
 	}
-	if bottomClicksBeforeScroll != 0 {
-		t.Fatalf("clicked %d bottom-row slot(s) before reaching bottom; want 0 to avoid game auto-scroll", bottomClicksBeforeScroll)
+	if topClicksAfterScroll != 0 {
+		t.Fatalf("clicked %d top-row slot(s) after leaving top; want 0 to avoid game auto-scroll up", topClicksAfterScroll)
 	}
-	if bottomClicksAfterScroll != 9 {
-		t.Fatalf("clicked %d bottom-row slot(s) at bottom, want 9", bottomClicksAfterScroll)
+	if bottomClicksBeforeBottom != 0 {
+		t.Fatalf("clicked %d bottom-row slot(s) before reaching bottom; want 0 to avoid game auto-scroll down", bottomClicksBeforeBottom)
+	}
+	if bottomClicksAtBottom != 9 {
+		t.Fatalf("clicked %d bottom-row slot(s) at bottom, want 9", bottomClicksAtBottom)
 	}
 }
