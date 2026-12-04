@@ -3422,19 +3422,20 @@ func unknownOnlyBadgeCount(list ListEvidence) int {
 	return unreadable
 }
 
-// storageTargetBadgeMayWait permits only the observed full-scan 1-badge dropout.
+// storageTargetBadgeMayWait permits a bounded stationary wait when a confirmed
+// full-scan target card badge transiently drops out during detail recovery.
 // It provides no position verdict and never writes the ledger.
-func (run *inventoryRun) storageTargetBadgeMayWait(anchor, f platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target int, seenTarget, seenTargetDetail bool) bool {
+func (run *inventoryRun) storageTargetBadgeMayWait(anchor, f platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target, expectedPos int, seenTarget, seenTargetDetail bool) bool {
 	if !run.inv.fullScope() || f.Reused || anchor.ID == 0 || f.ID <= anchor.ID ||
 		!f.ArrivedAt.After(anchor.ArrivedAt) || (seenTarget && m.List.Selected != target) {
 		return false
 	}
 	if seenTargetDetail {
-		if m.Detail == nil || m.Detail.Position != (PositionVerdict{Position: 1}) ||
+		if m.Detail == nil || m.Detail.Position != (PositionVerdict{Position: expectedPos}) ||
 			m.Detail.Quality != QualityS || m.Detail.Substats == 0 {
 			return false
 		}
-	} else if m.Detail != nil && m.Detail.Position.known() && m.Detail.Position.Position != 1 &&
+	} else if m.Detail != nil && m.Detail.Position.known() && m.Detail.Position.Position != expectedPos &&
 		(baselineDetail == nil || m.Detail.Position != baselineDetail.Position) {
 		return false
 	}
@@ -3470,8 +3471,8 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor p
 	}
 	targetCell := cells[target]
 	targetPos := m.List.Positions[target]
-	targetUnconfirmed := targetCell.State != "" && targetCell.Position == 1 && targetPos == (PositionVerdict{}) &&
-		run.storageTargetBadgeMayWait(badgeAnchor, f, baselineDetail, m, target, seenTarget, seenTargetDetail)
+	targetUnconfirmed := targetCell.State != "" && targetCell.Position >= 1 && targetCell.Position <= 6 && targetPos == (PositionVerdict{}) &&
+		run.storageTargetBadgeMayWait(badgeAnchor, f, baselineDetail, m, target, targetCell.Position, seenTarget, seenTargetDetail)
 	if !targetUnconfirmed && (targetCell.State == "" || !targetPos.known() || targetPos.Position != targetCell.Position) {
 		var detailPos PositionVerdict
 		if m.Detail != nil {
