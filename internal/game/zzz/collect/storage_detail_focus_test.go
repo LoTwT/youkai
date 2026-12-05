@@ -883,15 +883,15 @@ func TestStorageFadeLockAcceptsAlphaRampAndGuardsChanges(t *testing.T) {
 		return f
 	}
 
-	t.Run("accepts monotonic fade-in ramp at 185 luma", func(t *testing.T) {
+	t.Run("accepts monotonic fade-in ramp at 218 luma", func(t *testing.T) {
 		before := makeRampFrame(1, target-1, 1, 255, 0, 0)
-		// Ramp peak 145 -> 165 -> 188 across 16ms: raw MAD is large (>10),
+		// Ramp peak 165 -> 192 -> 218 across 16ms: raw MAD is large (>10),
 		// so earlyStable cannot fire, while fadeLock verifies affine invariance
 		// and accepts on frame 4.
 		frames := []platform.Frame{
-			makeRampFrame(2, target, 3, 145, 1, 95*time.Millisecond),
-			makeRampFrame(3, target, 3, 165, 1, 103*time.Millisecond),
-			makeRampFrame(4, target, 3, 188, 1, 111*time.Millisecond),
+			makeRampFrame(2, target, 3, 165, 1, 105*time.Millisecond),
+			makeRampFrame(3, target, 3, 192, 1, 113*time.Millisecond),
+			makeRampFrame(4, target, 3, 218, 1, 121*time.Millisecond),
 		}
 		view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
 			storageReviewFrames: &storageReviewFrames{frames: frames},
@@ -913,18 +913,18 @@ func TestStorageFadeLockAcceptsAlphaRampAndGuardsChanges(t *testing.T) {
 	})
 
 	t.Run("dim baseline brightening of same disc stays DetailSame", func(t *testing.T) {
-		// Baseline was captured mid-fade at peak=190 (same slot badge 3, variant 0).
-		// Frames 2..4 merely brighten the exact same disc (variant 0) from 220 -> 240 -> 255:
+		// Baseline was captured mid-fade at peak=216 (same slot badge 3, variant 0).
+		// Frames 2..4 merely brighten the exact same disc (variant 0) from 230 -> 244 -> 255:
 		// dim-baseline guard must treat them as DetailSame (settledNotDifferent), never new disc!
-		before := makeRampFrame(1, target-1, 3, 190, 0, 0)
+		before := makeRampFrame(1, target-1, 3, 216, 0, 0)
 		frames := []platform.Frame{
-			makeRampFrame(2, target, 3, 220, 0, 10*time.Millisecond),
-			makeRampFrame(3, target, 3, 240, 0, 20*time.Millisecond),
+			makeRampFrame(2, target, 3, 230, 0, 10*time.Millisecond),
+			makeRampFrame(3, target, 3, 244, 0, 20*time.Millisecond),
 			makeRampFrame(4, target, 3, 255, 0, 30*time.Millisecond),
 			// Then the real new disc (variant 2) ramps up and accepts.
-			makeRampFrame(5, target, 3, 150, 2, 100*time.Millisecond),
-			makeRampFrame(6, target, 3, 170, 2, 108*time.Millisecond),
-			makeRampFrame(7, target, 3, 192, 2, 116*time.Millisecond),
+			makeRampFrame(5, target, 3, 165, 2, 105*time.Millisecond),
+			makeRampFrame(6, target, 3, 192, 2, 113*time.Millisecond),
+			makeRampFrame(7, target, 3, 220, 2, 121*time.Millisecond),
 		}
 		view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
 			storageReviewFrames: &storageReviewFrames{frames: frames},
@@ -949,42 +949,44 @@ func TestStorageFadeLockAcceptsAlphaRampAndGuardsChanges(t *testing.T) {
 		a := image.NewRGBA(m.L.Content)
 		b := image.NewRGBA(m.L.Content)
 		c := image.NewRGBA(m.L.Content)
-		drawPatternedDetailLines(a, m, 4, 150, 1)
-		drawPatternedDetailLines(b, m, 4, 190, 1)
-		drawPatternedDetailLines(c, m, 4, 190, 2)
-		if !m.storageFadeLinesStable(a, b, 4, 0.990, 3.5) {
-			t.Fatal("uniform alpha ramp 150->190 must satisfy storageFadeLinesStable")
+		drawPatternedDetailLines(a, m, 4, 165, 1)
+		drawPatternedDetailLines(b, m, 4, 218, 1)
+		drawPatternedDetailLines(c, m, 4, 218, 2)
+		if !m.storageFadeLinesStable(a, b, 4, 0.985, 4.5) {
+			t.Fatal("uniform alpha ramp 165->218 must satisfy storageFadeLinesStable")
 		}
-		if m.storageFadeLinesStable(b, a, 4, 0.990, 3.5) {
-			t.Fatal("dimming 190->150 must fail storageFadeLinesStable")
+		if m.storageFadeLinesStable(b, a, 4, 0.985, 4.5) {
+			t.Fatal("dimming 218->165 must fail storageFadeLinesStable")
 		}
-		if m.storageFadeLinesStable(a, c, 4, 0.990, 3.5) {
+		if m.storageFadeLinesStable(a, c, 4, 0.985, 4.5) {
 			t.Fatal("different text content must fail storageFadeLinesStable")
 		}
-		// 3-substat guard rejects peak < 200 and rejects faint ink in Substat4Probe.
+		// 3-substat guard rejects peak < 215 and rejects faint ink in Substat4Probe.
 		s3 := image.NewRGBA(m.L.Content)
-		drawPatternedDetailLines(s3, m, 3, 190, 1)
-		if m.storageFadeSubstat3Safe(s3, 190) {
-			t.Fatal("3-substat guard must reject peak 190 (< 200)")
-		}
 		drawPatternedDetailLines(s3, m, 3, 210, 1)
-		if !m.storageFadeSubstat3Safe(s3, 210) {
-			t.Fatal("clean 3-substat at peak 210 must pass storageFadeSubstat3Safe")
+		if m.storageFadeSubstat3Safe(s3, 210) {
+			t.Fatal("3-substat guard must reject peak 210 (< 215)")
+		}
+		drawPatternedDetailLines(s3, m, 3, 220, 1)
+		if !m.storageFadeSubstat3Safe(s3, 220) {
+			t.Fatal("clean 3-substat at peak 220 must pass storageFadeSubstat3Safe")
 		}
 		// Paint faint 4th substat value ink (luma 55) that misses InkThreshold=60
-		// but is caught by the scaled threshold (~49).
+		// but is caught by the scaled threshold (~51).
 		for y := m.L.Substat4Probe.Min.Y + 2; y < m.L.Substat4Probe.Min.Y+8; y++ {
 			for x := m.L.Substat4Probe.Min.X + 2; x < m.L.Substat4Probe.Min.X+12; x++ {
 				s3.SetRGBA(x, y, color.RGBA{R: 55, G: 55, B: 55, A: 255})
 			}
 		}
-		if m.storageFadeSubstat3Safe(s3, 210) {
+		if m.storageFadeSubstat3Safe(s3, 220) {
 			t.Fatal("faint 4th substat ink must fail storageFadeSubstat3Safe")
 		}
-		// Auxiliary badge guard checks management and avatar agreement.
+		// Auxiliary badge guard checks management and avatar agreement, and
+		// refuses fadeLock when the pre-click card avatar is unknown so a dim
+		// portrait cannot falsely drop below AvatarAbsentCoreMeanMax.
 		preList := &ListEvidence{
-			Management: []ManagementState{ManagementLocked},
-			Avatars:    []AvatarState{AvatarPresent},
+			Management: []ManagementState{ManagementLocked, ManagementNone},
+			Avatars:    []AvatarState{AvatarPresent, AvatarUnknown},
 		}
 		unready := PageMatch{
 			List:   &ListEvidence{TopManagement: TopManagementUnlocked},
@@ -1000,5 +1002,61 @@ func TestStorageFadeLockAcceptsAlphaRampAndGuardsChanges(t *testing.T) {
 		if !storageFadeAuxiliaryReady(preList, 0, ready) {
 			t.Fatal("matching lock/avatar must pass storageFadeAuxiliaryReady")
 		}
+		unknownCardAvatar := PageMatch{
+			List:   &ListEvidence{TopManagement: TopManagementUnlocked},
+			Detail: &DetailEvidence{Avatar: AvatarAbsent},
+		}
+		if storageFadeAuxiliaryReady(preList, 1, unknownCardAvatar) {
+			t.Fatal("unknown pre-click card avatar must refuse fadeLock even when dim detail reads AvatarAbsent")
+		}
 	})
+}
+
+func TestReferenceSlotAvoidsAutoScrollEdgeRowsOnDriveStorage(t *testing.T) {
+	l := StorageLayout()
+	occupied := make([]bool, len(l.Slots))
+	positions := make([]PositionVerdict, len(l.Slots))
+	for i := range occupied {
+		occupied[i] = true
+		positions[i] = PositionVerdict{Position: 4}
+	}
+	// Make slot 0 (top row, distance 1 from target=9) a different position (1)
+	// and slot 10 (interior row 1, distance 1) a different position (2), while
+	// !Top && !Bottom: referenceSlot must pick interior slot 10, never top-row slot 0.
+	positions[0] = PositionVerdict{Position: 1}
+	positions[10] = PositionVerdict{Position: 2}
+	m := PageMatch{
+		Page: PageDriveStorage,
+		List: &ListEvidence{
+			Occupied:  occupied,
+			Positions: positions,
+			Selected:  9,
+			Top:       false,
+			Bottom:    false,
+		},
+		Filter: &FilterEvidence{State: FilterActive},
+	}
+	run := &inventoryRun{inv: &Inventory{Layout: l}, filterActive: true}
+	ref, ok := run.referenceSlot(m, 9, 8)
+	if !ok {
+		t.Fatal("expected a safe reference slot")
+	}
+	refRow, _ := l.slotPosition(ref)
+	if refRow == 0 || refRow == l.Rows-1 {
+		t.Fatalf("referenceSlot picked edge row slot %d (row %d) while !Top && !Bottom", ref, refRow)
+	}
+	if ref != 10 {
+		t.Fatalf("referenceSlot = %d, want interior slot 10", ref)
+	}
+	// Even if only edge rows have a different slot position, an interior row
+	// same-position card is still preferred over triggering auto-scroll.
+	positions[10] = PositionVerdict{Position: 4}
+	ref, ok = run.referenceSlot(m, 9, 8)
+	if !ok {
+		t.Fatal("expected a safe interior reference slot")
+	}
+	refRow, _ = l.slotPosition(ref)
+	if refRow == 0 || refRow == l.Rows-1 {
+		t.Fatalf("referenceSlot picked edge row slot %d (row %d) over safe interior row", ref, refRow)
+	}
 }

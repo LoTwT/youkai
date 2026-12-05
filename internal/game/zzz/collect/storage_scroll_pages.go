@@ -54,5 +54,5 @@ func (c *scrollPageCache) match(f platform.Frame) PageMatch {
 }
 
 func scrollSettled(streak, required int, fast bool, candidate, confirming time.Time) bool {
-	return streak >= required && (!fast || confirming.Sub(candidate) >= 75*time.Millisecond)
+	return streak >= required && (!fast || confirming.Sub(candidate) >= 45*time.Millisecond)
 }

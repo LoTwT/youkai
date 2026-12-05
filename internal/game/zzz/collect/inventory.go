@@ -2560,6 +2560,7 @@ func (run *inventoryRun) referenceSlot(m PageMatch, target, previous int) (int, 
 	targetRow, targetColumn := l.slotPosition(target)
 	best, bestDistance := -1, 0
 	bestDifferent := false
+	bestSafeRow := false
 	targetPosition := 0
 	if run.inv.storagePage() && run.inv.fullScope() && m.List.Positions[target].known() {
 		targetPosition = m.List.Positions[target].Position
@@ -2575,10 +2576,23 @@ func (run *inventoryRun) referenceSlot(m PageMatch, target, previous int) (int, 
 			}
 		}
 		row, column := l.slotPosition(i)
+		// Clicking the top row while !Top or the bottom row while !Bottom
+		// triggers ZZZ's drive-storage auto-scroll, shifting the grid out
+		// from under the reference round trip. Prefer interior rows first.
+		safeRow := true
+		if run.inv.storagePage() && l.Rows >= 3 {
+			if (row == 0 && !m.List.Top) || (row == l.Rows-1 && !m.List.Bottom) {
+				safeRow = false
+			}
+		}
 		distance := absInt(row-targetRow) + absInt(column-targetColumn)
 		different := targetPosition != 0 && m.List.Positions[i].known() && m.List.Positions[i].Position != targetPosition
-		if best < 0 || (different && !bestDifferent) || (different == bestDifferent && distance < bestDistance) {
-			best, bestDistance, bestDifferent = i, distance, different
+		better := best < 0 ||
+			(safeRow && !bestSafeRow) ||
+			(safeRow == bestSafeRow && different && !bestDifferent) ||
+			(safeRow == bestSafeRow && different == bestDifferent && distance < bestDistance)
+		if better {
+			best, bestDistance, bestDifferent, bestSafeRow = i, distance, different, safeRow
 		}
 	}
 	return best, best >= 0

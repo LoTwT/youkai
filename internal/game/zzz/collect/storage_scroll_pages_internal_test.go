@@ -79,7 +79,7 @@ func TestScrollFastKeepsMatchAndWaitsForMinimumSpan(t *testing.T) {
 	run.lastFrame, run.listMatch = before, slow.Match(before)
 	var frames []platform.Frame
 	start := time.Now()
-	for i, millis := range []int{0, 20, 40, 74, 75} {
+	for i, millis := range []int{0, 20, 30, 44, 45} {
 		f := moved
 		f.ID += uint64(i)
 		f.ArrivedAt = start.Add(time.Duration(millis) * time.Millisecond)
@@ -90,7 +90,7 @@ func TestScrollFastKeepsMatchAndWaitsForMinimumSpan(t *testing.T) {
 	regionalRun.view = regional
 	out, err := regionalRun.awaitScrollFrames(context.Background(), before, false, slow.reuseScrollPages)
 	if err != nil || !out.settled || out.settleFrameID != 6 || regional.calls != 5 {
-		t.Fatalf("expected to settle on the fifth region frame at 75 ms: err=%v settled=%t frame=%d calls=%d", err, out.settled, out.settleFrameID, regional.calls)
+		t.Fatalf("expected to settle on the fifth region frame at 45 ms: err=%v settled=%t frame=%d calls=%d", err, out.settled, out.settleFrameID, regional.calls)
 	}
 	run.view = &storageReviewFrames{frames: frames}
 	out, err = run.awaitScrollFrames(context.Background(), before, false, slow.reuseScrollPages)

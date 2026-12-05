@@ -46,18 +46,18 @@ var tunedStorageFocusTiming = storageFocusTiming{
 	detailSpan:         24 * time.Millisecond,
 	earlySpan:          12 * time.Millisecond,
 	detailFloor:        0,
-	clickHold:          6 * time.Millisecond,
+	clickHold:          3 * time.Millisecond,
 	pollStep:           3 * time.Millisecond,
 	confirmCap:         12 * time.Millisecond,
 	earlyTextMax:       0.25,
 	earlyFullTextMax:   1.5,
 	fadeLockEnabled:    true,
 	fadeLockSpan:       12 * time.Millisecond,
-	fadeTrackMinLuma:   135,
-	fadeAcceptMinLuma:  180,
-	fadeSubstat3MinLum: 200,
-	fadeMinNCC:         0.990,
-	fadeMaxRMSE:        3.5,
+	fadeTrackMinLuma:   160,
+	fadeAcceptMinLuma:  215,
+	fadeSubstat3MinLum: 215,
+	fadeMinNCC:         0.985,
+	fadeMaxRMSE:        4.5,
 }
 
 // Switch activeStorageFocusTiming to validatedStorageFocusTiming to roll back
@@ -235,7 +235,9 @@ func (m *PixelMatcher) storageFadeSubstat3Safe(img *image.RGBA, namePeak uint8) 
 
 // storageFadeAuxiliaryReady confirms the detail pane's lock indicator and
 // equipped-agent avatar already agree with the pre-click card badges before
-// accepting a frame mid-fade-in.
+// accepting a frame mid-fade-in. When the card badge itself is unknown (for
+// example a non-standard portrait color), refuse fadeLock so the disc settles
+// at full brightness and cannot falsely drop below the absent threshold.
 func storageFadeAuxiliaryReady(preList *ListEvidence, target int, m PageMatch) bool {
 	if preList == nil || m.List == nil || m.Detail == nil {
 		return false
@@ -250,6 +252,8 @@ func storageFadeAuxiliaryReady(preList *ListEvidence, target int, m PageMatch) b
 			if m.List.TopManagement != TopManagementUnlocked {
 				return false
 			}
+		default:
+			return false
 		}
 	}
 	if target >= 0 && target < len(preList.Avatars) {
@@ -263,9 +267,7 @@ func storageFadeAuxiliaryReady(preList *ListEvidence, target int, m PageMatch) b
 				return false
 			}
 		default:
-			if m.Detail.Avatar == AvatarUnknown {
-				return false
-			}
+			return false
 		}
 	}
 	return true
