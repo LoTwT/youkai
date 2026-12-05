@@ -1799,7 +1799,7 @@ func (run *inventoryRun) confirmTop(ctx context.Context) (*failureFrames, error)
 		// Release the previous wait's trace before the next wait allocates
 		// its own; two capped traces must not be live together.
 		lastOut = scrollOutcome{}
-		out, err := run.awaitScroll(ctx, before)
+		out, err := run.awaitTopConfirmScroll(ctx, before)
 		if err != nil {
 			return nil, err
 		}
@@ -4628,7 +4628,15 @@ func (run *inventoryRun) awaitScrollAction(ctx context.Context, before platform.
 	return run.awaitScrollFrames(ctx, before, confirmEnd, false)
 }
 
+func (run *inventoryRun) awaitTopConfirmScroll(ctx context.Context, before platform.Frame) (scrollOutcome, error) {
+	return run.awaitScrollFramesWithTop(ctx, before, false, true, run.inv.fastStorageScroll)
+}
+
 func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.Frame, confirmEnd, reusePages bool) (scrollOutcome, error) {
+	return run.awaitScrollFramesWithTop(ctx, before, confirmEnd, false, reusePages)
+}
+
+func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before platform.Frame, confirmEnd, confirmTop, reusePages bool) (scrollOutcome, error) {
 	timing := run.inv.scrollTiming()
 	waitStart := run.inv.scrollNow()
 	deadline := waitStart.Add(run.inv.scrollBudget())
@@ -4765,6 +4773,56 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			actionBeforeMatch.List.Bottom && actionBeforeMatch.List.Selected >= 0 && actionBeforeMatch.Filter != nil {
 			rebound = bottomReboundProof{matcher: matcher, before: before, list: actionBeforeMatch.List, started: waitStart, filter: actionBeforeMatch.Filter.State}
 		}
+	}
+	var (
+		topShortArmed     bool
+		topBeforeStart    int
+		topBeforeEnd      int
+		topBeforeHasEdges bool
+		topStillFresh     int
+		topStillSince     time.Time
+	)
+	if confirmTop && storageAction && run.inv.fastStorageScroll &&
+		run.listVerdict(actionBeforeMatch) && actionBeforeMatch.List != nil && actionBeforeMatch.List.Top &&
+		actionBeforeMatch.Filter != nil && actionBeforeMatch.Filter.State == FilterActive {
+		if r, ok := run.inv.matcher().(thumbEdgesReporter); ok {
+			if bs, be, bok := r.ThumbEdges(before); bok {
+				topShortArmed, topBeforeStart, topBeforeEnd, topBeforeHasEdges = true, bs, be, true
+			}
+		} else if bs, bok := run.thumbStart(before); bok {
+			topShortArmed, topBeforeStart = true, bs
+		}
+	}
+	topThumbStill := func(f platform.Frame) bool {
+		if !topShortArmed {
+			return false
+		}
+		if topBeforeHasEdges {
+			if r, ok := run.inv.matcher().(thumbEdgesReporter); ok {
+				as, ae, aok := r.ThumbEdges(f)
+				return aok && absInt(as-topBeforeStart) <= 2 && absInt(ae-topBeforeEnd) <= 2
+			}
+			return false
+		}
+		as, aok := run.thumbStart(f)
+		return aok && absInt(as-topBeforeStart) <= 2
+	}
+	topBadgesMatchBefore := func(list *ListEvidence) bool {
+		if list == nil || actionBeforeMatch.List == nil ||
+			!slices.Equal(actionBeforeMatch.List.Occupied, list.Occupied) ||
+			len(actionBeforeMatch.List.Positions) != len(list.Positions) {
+			return false
+		}
+		for i, occupied := range list.Occupied {
+			if !occupied {
+				continue
+			}
+			if !list.Positions[i].known() || !actionBeforeMatch.List.Positions[i].known() ||
+				list.Positions[i].Position != actionBeforeMatch.List.Positions[i].Position {
+				return false
+			}
+		}
+		return true
 	}
 	anchorColumn := -1
 	anchorSlot := -1
@@ -5083,6 +5141,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			out.after, out.afterMatch = f, m
 			verdict, stillOnly = waitVerdictUndecided, false
 			settleStreak = 0
+			topStillFresh, topStillSince = 0, time.Time{}
 			if f.Reused {
 				if err := sleepCtx(ctx, run.inv.recheckEvery()); err != nil {
 					return scrollOutcome{}, err
@@ -5163,6 +5222,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			// deadline, but the last observation proves nothing.
 			verdict, stillOnly = waitVerdictUndecided, false
 			settleStreak = 0
+			topStillFresh, topStillSince = 0, time.Time{}
 			continue
 		}
 		if haveCandidate {
@@ -5291,6 +5351,38 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			}
 			continue
 		}
+		checkShortTop := func() (scrollOutcome, bool, error) {
+			if !topShortArmed || actionConflict || haveCandidate || verdict != waitVerdictStationary ||
+				m.List == nil || !m.List.Top || !topThumbStill(f) || !topBadgesMatchBefore(m.List) {
+				topStillFresh, topStillSince = 0, time.Time{}
+				return scrollOutcome{}, false, nil
+			}
+			stillProven := sameFrameContent(before, f)
+			if !stillProven {
+				stillProven, _ = run.stillnessProven(before, f, direct)
+			}
+			if !stillProven {
+				topStillFresh, topStillSince = 0, time.Time{}
+				return scrollOutcome{}, false, nil
+			}
+			if topStillFresh == 0 {
+				topStillSince = f.ArrivedAt
+			}
+			topStillFresh++
+			elapsed := run.inv.scrollNow().Sub(waitStart)
+			if elapsed < 1200*time.Millisecond {
+				return scrollOutcome{}, false, nil
+			}
+			settled := (stillOnly && topStillFresh >= 3) ||
+				(!stillOnly && topStillFresh >= 5 && !topStillSince.IsZero() && f.ArrivedAt.Sub(topStillSince) >= 500*time.Millisecond)
+			if !settled {
+				return scrollOutcome{}, false, nil
+			}
+			log.Printf("youkai: collect: boundary short top wait_ms=%d still_only=%t fresh_settled=%d",
+				elapsed.Milliseconds(), stillOnly, topStillFresh)
+			res, err := finish()
+			return res, true, err
+		}
 		if sameFrameContent(before, f) {
 			// The same immutable frame content as the pre-drag frame is
 			// proof the list did not move; Stationary is still a deadline
@@ -5298,6 +5390,9 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			out.match = ScrollMatch{Stationary: true, Evidence: fmt.Sprintf(
 				"frames %d → %d: the same immutable frame content — the list did not move", before.ID, f.ID)}
 			verdict = waitVerdictStationary
+			if res, done, err := checkShortTop(); done {
+				return res, err
+			}
 			continue
 		}
 		sm := direct
@@ -5343,6 +5438,9 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			// Undecided — including a matcher that set no verdict at all:
 			// it proves neither movement nor stillness.
 			verdict, stillOnly = waitVerdictUndecided, false
+		}
+		if res, done, err := checkShortTop(); done {
+			return res, err
 		}
 		if run.inv.fastStorageScroll && confirmEnd && !actionConflict && !haveCandidate &&
 			verdict == waitVerdictStationary && rebound.verified() && rebound.freshStill >= 3 && completeBadges(m.List) {

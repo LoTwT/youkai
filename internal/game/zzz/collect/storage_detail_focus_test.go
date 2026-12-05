@@ -610,3 +610,185 @@ func TestStorageFocusTimingPresetsAreWellFormed(t *testing.T) {
 		})
 	}
 }
+
+func TestStorageScrollFastTopConfirmationShortWait(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	m := inv.Matcher.(*ScrollEvidenceMatcher)
+	topStart := m.L.ScrollTrack.Min.Y
+	topEnd := topStart + 23
+	before := storageSelectedPatternFrame(inv.Layout, 1, 0, 1, topStart, topEnd)
+	baseMatch := m.Match(before)
+	if baseMatch.List == nil || !baseMatch.List.Top {
+		t.Fatalf("fixture should be at top: %+v", baseMatch.List)
+	}
+
+	makeStill := func(id uint64, arrived time.Time) platform.Frame {
+		f := storageSelectedPatternFrame(inv.Layout, id, 0, 1, topStart, topEnd)
+		f.ArrivedAt = arrived
+		return f
+	}
+
+	t.Run("pure stillness exits early at 1200ms", func(t *testing.T) {
+		clock := time.Now()
+		before.ArrivedAt = clock
+		frames := []platform.Frame{
+			makeStill(2, clock.Add(400*time.Millisecond)),
+			makeStill(3, clock.Add(800*time.Millisecond)),
+			makeStill(4, clock.Add(1200*time.Millisecond)),
+			makeStill(5, clock.Add(5200*time.Millisecond)),
+		}
+		idx := 0
+		invCopy := *inv
+		invCopy.ScrollBudget = 5 * time.Second
+		invCopy.ScrollNow = func() time.Time { return clock }
+		view := &scrollFastRegionView{storageReviewFrames: &storageReviewFrames{}}
+		view.frames = frames
+		run := &inventoryRun{
+			inv: &invCopy, view: &scriptedClockRegionView{
+				inner: view,
+				onFrame: func(f platform.Frame) {
+					if idx < len(frames) {
+						clock = frames[idx].ArrivedAt
+						idx++
+					}
+				},
+			},
+			geo: before.Geometry, filterActive: true,
+			listMatch: baseMatch, lastFrame: before, lastArrived: before.ArrivedAt,
+			rangeProof: positionRange{Verified: true},
+		}
+		out, err := run.awaitTopConfirmScroll(t.Context(), before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.stationary || out.after.ID != 4 {
+			t.Fatalf("top confirm out = {stationary:%t after:%d}, want stationary at frame 4 (1200ms)", out.stationary, out.after.ID)
+		}
+	})
+
+	t.Run("not at top before action does not exit early", func(t *testing.T) {
+		clock := time.Now()
+		mid := storageSelectedPatternFrame(inv.Layout, 1, 0, 1, topStart+80, topEnd+80)
+		mid.ArrivedAt = clock
+		midMatch := m.Match(mid)
+		if midMatch.List == nil || midMatch.List.Top {
+			t.Fatalf("mid fixture should not be at top: %+v", midMatch.List)
+		}
+		frames := []platform.Frame{
+			makeStill(2, clock.Add(400*time.Millisecond)),
+			makeStill(3, clock.Add(800*time.Millisecond)),
+			makeStill(4, clock.Add(1200*time.Millisecond)),
+			makeStill(5, clock.Add(5200*time.Millisecond)),
+		}
+		// Keep mid thumb so stillness holds, verifying !beforeAtTop blocks short exit.
+		for i := range frames {
+			at := frames[i].ArrivedAt
+			frames[i] = storageSelectedPatternFrame(inv.Layout, uint64(i+2), 0, 1, topStart+80, topEnd+80)
+			frames[i].ArrivedAt = at
+		}
+		idx := 0
+		invCopy := *inv
+		invCopy.ScrollBudget = 5 * time.Second
+		invCopy.ScrollNow = func() time.Time { return clock }
+		view := &scrollFastRegionView{storageReviewFrames: &storageReviewFrames{frames: frames}}
+		run := &inventoryRun{
+			inv: &invCopy, view: &scriptedClockRegionView{
+				inner: view,
+				onFrame: func(f platform.Frame) {
+					if idx < len(frames) {
+						clock = frames[idx].ArrivedAt
+						idx++
+					}
+				},
+			},
+			geo: mid.Geometry, filterActive: true,
+			listMatch: midMatch, lastFrame: mid, lastArrived: mid.ArrivedAt,
+			rangeProof: positionRange{Verified: true},
+		}
+		out, err := run.awaitTopConfirmScroll(t.Context(), mid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.after.ID != 5 {
+			t.Fatalf("non-top wait ended at frame %d, want full budget frame 5", out.after.ID)
+		}
+	})
+
+	t.Run("post-motion return requires 5 fresh frames over 500ms", func(t *testing.T) {
+		clock := time.Now()
+		before.ArrivedAt = clock
+		bounced := makeStill(2, clock.Add(200*time.Millisecond))
+		// Shift the card grid region down by 15 px (staying clear of the
+		// funnel probe) to simulate a sub-row top bounce that forces
+		// stillOnly=false without establishing a full-row displacement.
+		vp := inv.Layout.ListViewport
+		grid := image.Rect(vp.Min.X, vp.Min.Y, vp.Max.X, inv.Layout.Funnel.At.Min.Y-20)
+		shifted := image.NewRGBA(bounced.Image.Bounds())
+		draw.Draw(shifted, shifted.Bounds(), bounced.Image, shifted.Bounds().Min, draw.Src)
+		draw.Draw(shifted, image.Rect(grid.Min.X, grid.Min.Y+15, grid.Max.X, grid.Max.Y), bounced.Image, grid.Min, draw.Src)
+		bounced.Image = shifted
+		frames := []platform.Frame{
+			bounced, // forces stillOnly=false and resets topStillFresh
+			makeStill(3, clock.Add(1000*time.Millisecond)),
+			makeStill(4, clock.Add(1100*time.Millisecond)),
+			makeStill(5, clock.Add(1200*time.Millisecond)), // elapsed=1200ms, only 3 frames / 200ms -> must NOT exit
+			makeStill(6, clock.Add(1400*time.Millisecond)), // 4 frames / 400ms -> must NOT exit
+			makeStill(7, clock.Add(1500*time.Millisecond)), // 5 frames / 500ms -> exits!
+			makeStill(8, clock.Add(5200*time.Millisecond)),
+		}
+		idx := 0
+		invCopy := *inv
+		invCopy.ScrollBudget = 5 * time.Second
+		invCopy.ScrollNow = func() time.Time { return clock }
+		view := &scrollFastRegionView{storageReviewFrames: &storageReviewFrames{frames: frames}}
+		run := &inventoryRun{
+			inv: &invCopy, view: &scriptedClockRegionView{
+				inner: view,
+				onFrame: func(f platform.Frame) {
+					if idx < len(frames) {
+						clock = frames[idx].ArrivedAt
+						idx++
+					}
+				},
+			},
+			geo: before.Geometry, filterActive: true,
+			listMatch: baseMatch, lastFrame: before, lastArrived: before.ArrivedAt,
+			rangeProof: positionRange{Verified: true},
+		}
+		out, err := run.awaitTopConfirmScroll(t.Context(), before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.stationary || out.after.ID != 7 {
+			t.Fatalf("post-motion top confirm out = {stationary:%t after:%d}, want stationary at frame 7 (1500ms)", out.stationary, out.after.ID)
+		}
+	})
+}
+
+type scriptedClockRegionView struct {
+	inner   *scrollFastRegionView
+	onFrame func(platform.Frame)
+}
+
+func (v *scriptedClockRegionView) Observe() (platform.Observation, error) { return v.inner.Observe() }
+func (v *scriptedClockRegionView) Dispatch(op platform.InputOp) platform.InputResult {
+	return v.inner.Dispatch(op)
+}
+func (v *scriptedClockRegionView) Frame(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+	f, err := v.inner.Frame(ctx, req)
+	if err == nil && v.onFrame != nil {
+		v.onFrame(f)
+	}
+	return f, err
+}
+func (v *scriptedClockRegionView) FrameRegion(ctx context.Context, req platform.FrameRequest, region image.Rectangle) (platform.Frame, error) {
+	f, err := v.inner.FrameRegion(ctx, req, region)
+	if err == nil && v.onFrame != nil {
+		v.onFrame(f)
+	}
+	return f, err
+}
