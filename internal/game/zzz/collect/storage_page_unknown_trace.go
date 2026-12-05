@@ -534,10 +534,6 @@ func tracePageUnknownDumpKindTimeout(run *inventoryRun, f platform.Frame, m Page
 	}
 	stamp := time.Now().Format("20060102-150405.000")
 	sub := filepath.Join(dir, fmt.Sprintf("%s-page-unknown-pos%d-vp%d", tracePageUnknownStamp(stamp), run.position, run.viewport))
-	if err := os.MkdirAll(sub, 0o700); err != nil {
-		log.Printf("youkai: collect: page-unknown trace: create %s: %v", filepath.Base(sub), err)
-		return
-	}
 	lastID, lastAt := f.ID, f.ArrivedAt
 	if n := len(ring.frames); n > 0 {
 		lastID, lastAt = ring.frames[n-1].ID, ring.frames[n-1].ArrivedAt
@@ -558,33 +554,39 @@ func tracePageUnknownDumpKindTimeout(run *inventoryRun, f platform.Frame, m Page
 		WeakFrame: ring.weakFrameID, WeakSlot: ring.weakSlot, WeakHits: ring.weakHits, WeakAt: ring.weakAt,
 		Input: ring.input, Inputs: append([]pageUnknownTraceInput(nil), ring.inputs...), PostCapture: 0,
 	}
-	for i := range ring.frames {
-		fr := &ring.frames[i]
-		for j := range fr.Crops {
-			c := &fr.Crops[j]
-			crop := c.img
-			if crop == nil {
-				continue
-			}
-			name := fmt.Sprintf("f%d-%02d-%s.png", fr.ID, j, tracePageUnknownRole(c.Role))
-			if err := tracePageUnknownPNG(filepath.Join(sub, name), crop); err != nil {
-				log.Printf("youkai: collect: page-unknown trace: write %s: %v", name, err)
-				continue
-			}
-			c.File = name
-			manifest.CropCount++
+	run.runDiagnosticIO(true, func() {
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			log.Printf("youkai: collect: page-unknown trace: create %s: %v", filepath.Base(sub), err)
+			return
 		}
-		manifest.Frames = append(manifest.Frames, *fr)
-	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return
-	}
-	if err := os.WriteFile(filepath.Join(sub, "manifest.json"), append(data, '\n'), 0o600); err != nil {
-		log.Printf("youkai: collect: page-unknown trace: write manifest: %v", err)
-		return
-	}
-	log.Printf("youkai: collect: page-unknown trace: frame %d, %d frames, %d crops -> %s", f.ID, len(manifest.Frames), manifest.CropCount, filepath.Base(sub))
+		for i := range ring.frames {
+			fr := &ring.frames[i]
+			for j := range fr.Crops {
+				c := &fr.Crops[j]
+				crop := c.img
+				if crop == nil {
+					continue
+				}
+				name := fmt.Sprintf("f%d-%02d-%s.png", fr.ID, j, tracePageUnknownRole(c.Role))
+				if err := tracePageUnknownPNG(filepath.Join(sub, name), crop); err != nil {
+					log.Printf("youkai: collect: page-unknown trace: write %s: %v", name, err)
+					continue
+				}
+				c.File = name
+				manifest.CropCount++
+			}
+			manifest.Frames = append(manifest.Frames, *fr)
+		}
+		data, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(sub, "manifest.json"), append(data, '\n'), 0o600); err != nil {
+			log.Printf("youkai: collect: page-unknown trace: write manifest: %v", err)
+			return
+		}
+		log.Printf("youkai: collect: page-unknown trace: frame %d, %d frames, %d crops -> %s", f.ID, len(manifest.Frames), manifest.CropCount, filepath.Base(sub))
+	})
 }
 
 func tracePageUnknownCopy(src *image.RGBA, r image.Rectangle) *image.RGBA {

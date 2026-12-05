@@ -187,6 +187,28 @@ func (run *inventoryRun) closeDiagnostics() {
 	run.diagDone = nil
 }
 
+// runDiagnosticIO serializes all filesystem writes and prunes under
+// DiagnosticDir on the single background worker when Collect started one.
+// Async callers (okDump) return immediately; sync callers (failure dumps and
+// page-unknown traces) wait behind at most the bounded queue (16 ok dumps) so
+// they complete before returning without racing pruneDiagnostics.
+func (run *inventoryRun) runDiagnosticIO(sync bool, fn func()) {
+	if run == nil || run.diagQueue == nil {
+		fn()
+		return
+	}
+	if !sync {
+		run.diagQueue <- fn
+		return
+	}
+	done := make(chan struct{})
+	run.diagQueue <- func() {
+		defer close(done)
+		fn()
+	}
+	<-done
+}
+
 func (run *inventoryRun) dumpScrollTrace(kind string, attempt int, wait scrollOutcome, before, after platform.Frame, trace *scrollTrace, candidate platform.Frame, hasCandidate bool, keyFramesOnly bool) {
 	dir := run.inv.DiagnosticDir
 	if dir == "" {
@@ -229,11 +251,7 @@ func (run *inventoryRun) dumpScrollTrace(kind string, attempt int, wait scrollOu
 	write := func() {
 		writeScrollTraceDump(dir, name, kind, position, viewport, attempt, wait, before, after, trace, candidate, hasCandidate, okDump, withImages, settleNeeded)
 	}
-	if okDump && run.diagQueue != nil {
-		run.diagQueue <- write
-		return
-	}
-	write()
+	run.runDiagnosticIO(!okDump, write)
 }
 
 func writeScrollTraceDump(dir, name, kind string, position, viewport, attempt int, wait scrollOutcome, before, after platform.Frame, trace *scrollTrace, candidate platform.Frame, hasCandidate, okDump, withImages bool, settleNeeded int) {

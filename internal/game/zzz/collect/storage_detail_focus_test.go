@@ -466,3 +466,147 @@ func TestScrollOKDiagnosticAsyncDrain(t *testing.T) {
 		t.Fatalf("expected drained scroll-ok manifest at %s: %v", manifestPath, err)
 	}
 }
+
+func TestStorageFocusAnchorRejectsCumulativeFadeDrift(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	inv.ActionBudget, inv.StableFrames = 10*time.Second, 3
+	inv.DetailStableSpan = 2 * inv.ActionBudget
+	m := storagePixelMatcher(inv.Matcher)
+	const target = 2
+	start := time.Now()
+	makeFrame := func(id uint64, selected int, bright uint8, delta time.Duration) platform.Frame {
+		f := storageReviewPixelFrame(m.L, id, 10, 300, 323)
+		f.ArrivedAt = start.Add(delta)
+		weakSelectionReviewBorder(m.L, f, selected, m.C.SelectionHitMin)
+		weakSelectionReviewDetail(m, f, 3)
+		if id != 1 {
+			for _, line := range m.L.DetailLines {
+				draw.Draw(f.Image, line.Rect, image.NewUniform(color.RGBA{R: bright, G: bright, B: bright, A: 255}), image.Point{}, draw.Src)
+			}
+		}
+		return f
+	}
+	before := makeFrame(1, target-1, 255, 0)
+	// Frames 2 -> 3 -> 4 step by +1 luma each: each adjacent step is 1.0 (< 1.5),
+	// but cumulative drift from anchor f2 to f4 is 2.0 (>= earlyFullDetailTextMax=1.5
+	// and >= DetailSameMax=2.0), so f4 must restart the streak instead of settling.
+	// Frames 5 and 6 then hold steady at 202 across >= 12ms so f6 settles cleanly.
+	frames := []platform.Frame{
+		makeFrame(2, target, 200, 10*time.Millisecond),
+		makeFrame(3, target, 201, 14*time.Millisecond),
+		makeFrame(4, target, 202, 24*time.Millisecond),
+		makeFrame(5, target, 202, 28*time.Millisecond),
+		makeFrame(6, target, 202, 38*time.Millisecond),
+	}
+	view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
+		storageReviewFrames: &storageReviewFrames{frames: frames},
+	}}
+	pre := m.Match(before)
+	run := inventoryRun{
+		inv: inv, view: view, geo: before.Geometry, filterActive: true,
+		listMatch: pre, lastArrived: before.ArrivedAt, newestFrameID: before.ID,
+		rangeProof: positionRange{Verified: true},
+	}
+	run.ledger = run.newStorageLedger(pre, before.ID)
+	out, err := run.awaitDetailFramesWithPacing(t.Context(), before, pre.Detail, target, false, nil, true, before, true)
+	if err != nil || out.class != awaitStable || !out.stable {
+		t.Fatalf("detail wait class=%v stable=%t err=%v", out.class, out.stable, err)
+	}
+	if out.frame.ID != 6 {
+		t.Fatalf("settled on frame %d, want frame 6 after cumulative drift reset on frame 4", out.frame.ID)
+	}
+	if run.focusAcceptEarly+run.focusAcceptFocused != 1 {
+		t.Fatalf("focus accept counters early=%d focused=%d ordinary=%d, want 1 early/focused acceptance",
+			run.focusAcceptEarly, run.focusAcceptFocused, run.focusAcceptOrdinary)
+	}
+}
+
+func TestStorageCoversDetailRejectsMissingDetailTile(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	m := storagePixelMatcher(inv.Matcher)
+	full := storageSelectedPatternFrame(inv.Layout, 1, 0, 1, 300, 323)
+	if !m.coversStorageDetail(full) {
+		t.Fatal("full frame must cover storage detail")
+	}
+	listOnly := full
+	listOnly.Image = full.Image.SubImage(inv.Layout.ListViewport).(*image.RGBA)
+	if m.coversStorageDetail(listOnly) {
+		t.Fatal("list-only frame must not satisfy coversStorageDetail")
+	}
+	evidence := full
+	evidence.Image = full.Image.SubImage(m.storageEvidence).(*image.RGBA)
+	if !m.coversStorageDetail(evidence) {
+		t.Fatal("storageEvidence frame must satisfy coversStorageDetail")
+	}
+	sparse := evidence
+	sparse.Coverage = &platform.FrameCoverage{Regions: m.storageTiles}
+	if !m.coversStorageDetail(sparse) {
+		t.Fatal("storageTiles sparse frame must satisfy coversStorageDetail")
+	}
+	noDetail := evidence
+	noDetail.Coverage = &platform.FrameCoverage{Regions: m.storageTiles[:len(m.storageTiles)-1]}
+	if m.coversStorageDetail(noDetail) {
+		t.Fatal("sparse frame missing the detail tile must not satisfy coversStorageDetail")
+	}
+}
+
+func TestDiagnosticIOSerializesSyncFailureBehindAsyncOK(t *testing.T) {
+	run := &inventoryRun{inv: &Inventory{DiagnosticDir: t.TempDir()}}
+	run.startDiagnostics()
+	defer run.closeDiagnostics()
+
+	var order []string
+	started := make(chan struct{})
+	release := make(chan struct{})
+	run.runDiagnosticIO(false, func() {
+		close(started)
+		<-release
+		order = append(order, "async-ok")
+	})
+	<-started
+
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		run.runDiagnosticIO(true, func() {
+			order = append(order, "sync-fail")
+		})
+	}()
+	// Confirm sync failure waits behind the in-flight async job.
+	select {
+	case <-syncDone:
+		t.Fatal("sync diagnostic IO bypassed an in-flight async job")
+	case <-time.After(15 * time.Millisecond):
+	}
+	close(release)
+	<-syncDone
+	if want := []string{"async-ok", "sync-fail"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("diagnostic IO order = %v, want %v", order, want)
+	}
+}
+
+func TestStorageFocusTimingPresetsAreWellFormed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    storageFocusTiming
+	}{
+		{name: "validated12f0110", p: validatedStorageFocusTiming},
+		{name: "tuned", p: tunedStorageFocusTiming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.p.detailSpan <= 0 || tc.p.earlySpan <= 0 || tc.p.earlySpan > tc.p.detailSpan ||
+				tc.p.clickHold <= 0 || tc.p.pollStep <= 0 || tc.p.confirmCap < tc.p.pollStep ||
+				tc.p.earlyTextMax <= 0 || tc.p.earlyFullTextMax < tc.p.earlyTextMax {
+				t.Fatalf("invalid focus timing preset %+v", tc.p)
+			}
+		})
+	}
+}

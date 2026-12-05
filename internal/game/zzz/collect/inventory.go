@@ -766,6 +766,14 @@ type inventoryRun struct {
 	storageTopVerified    bool
 	storageBottomVerified bool
 	storageComplete       bool
+	// clickHoldFallback switches the remainder of this scan back to the
+	// platform default click hold (60 ms) once any short focusedClickHold
+	// misses and triggers an ineffective-click retry.
+	clickHoldFallback   bool
+	focusAcceptEarly    int
+	focusAcceptFocused  int
+	focusAcceptOrdinary int
+	focusMaxAnchorMAD   float64
 }
 
 // positionTiming is one wheel position's preparation stage durations for
@@ -2337,9 +2345,13 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		// One short click on the target slot (T5 §4: 再发一次短点击).
 		clickStart := time.Now()
 		var hold time.Duration
-		if focusedInput && preSelected == i-1 {
-			hold = focusedClickHold
+		if focusedInput && !run.clickHoldFallback && preSelected == i-1 {
+			m := storagePixelMatcher(run.inv.matcher())
+			if m != nil && m.coversStorageDetail(pre.frame) && run.focusedStorageAnchor(m, pre.frame, i) != nil {
+				hold = focusedClickHold
+			}
 		}
+		clickUsedFocusedHold := hold > 0
 		res := run.view.Dispatch(platform.InputOp{
 			Kind:     platform.InputClick,
 			Geometry: run.geo,
@@ -2406,6 +2418,11 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 			}
 			if run.ineffectiveClick(out, baseline, preSelected) {
 				if attempt < run.inv.maxRetries() {
+					if clickUsedFocusedHold && !run.clickHoldFallback {
+						run.clickHoldFallback = true
+						log.Printf("youkai: collect: focused click hold %s missed %s; falling back to default click hold for the rest of the scan",
+							focusedClickHold, target)
+					}
 					// The click verifiably did nothing: re-establish every
 					// precondition and re-dispatch within the bound.
 					slot.Discard()
@@ -3677,8 +3694,8 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	var confirmAfter time.Time
 	if capture, ok := run.view.(platform.SparseRegionFramer); run.inv.focusedStorageDetail && paced && ok {
 		m := storagePixelMatcher(run.inv.matcher())
-		if m.L.Image == image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) &&
-			!m.storageEvidence.Empty() && m.storageEvidence.In(preClick.Content) {
+		if m != nil && m.L.Image == image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) &&
+			!m.storageEvidence.Empty() && m.storageEvidence.In(preClick.Content) && m.coversStorageDetail(preClick) {
 			focus = run.focusedStorageAnchor(m, preClick, target)
 			if focus != nil {
 				readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
@@ -3691,11 +3708,14 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	var previousFresh time.Time
 	var previousNative time.Duration
 	var earlySince time.Time
+	var earlyAnchor platform.Frame
+	var earlyAnchorTol float64
 	var earlyFrames int
 	var quickStable, lineStable bool
 	weakSettleWindowUsed := false
 	after := run.lastArrived
 	var last platform.Frame
+	var runAnchor platform.Frame
 	lastSet := false
 	runLen := 0
 	var runStart time.Time
@@ -4006,19 +4026,28 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			lineChanged := focusedFrame && cmp != DetailDifferent && mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
 			samePane := lastSet && run.inv.matcher().CompareDetail(last, f) == DetailSame
 			if samePane && focus != nil {
-				samePane = mPixels != nil && mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) && lineChanged == lineStable
+				samePane = mPixels != nil &&
+					mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) &&
+					mPixels.storageTextWithin(runAnchor.Image, f.Image, mPixels.C.DetailSameMax) &&
+					lineChanged == lineStable
 			}
-			earlyTextMax := earlyDetailTextTolerance(quickFrame, m.Detail)
+			currentEarlyTol := earlyDetailTextTolerance(quickFrame, m.Detail)
+			windowEarlyTol := currentEarlyTol
+			if earlyFrames > 0 && earlyAnchorTol < windowEarlyTol {
+				windowEarlyTol = earlyAnchorTol
+			}
 			switch {
 			case !quickFrame && !lineChanged:
 				earlyFrames = 0
-			case !samePane || earlyFrames == 0 || !mPixels.storageTextWithin(last.Image, f.Image, earlyTextMax):
-				earlyFrames, earlySince = 1, f.ArrivedAt
+			case !samePane || earlyFrames == 0 ||
+				!mPixels.storageTextWithin(last.Image, f.Image, windowEarlyTol) ||
+				!mPixels.storageTextWithin(earlyAnchor.Image, f.Image, windowEarlyTol):
+				earlyFrames, earlySince, earlyAnchor, earlyAnchorTol = 1, f.ArrivedAt, f, currentEarlyTol
 			default:
 				earlyFrames++
 			}
 			if !lastSet {
-				runLen, runStart, last, lastSet = 1, time.Now(), f, true
+				runLen, runStart, last, runAnchor, lastSet = 1, time.Now(), f, f, true
 				quickStable = quickFrame
 				out.settledNotDifferent = false
 			} else if samePane {
@@ -4028,7 +4057,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			} else {
 				// Another change or an undecidable comparison: restart the
 				// stable run at this frame.
-				runLen, runStart, last = 1, time.Now(), f
+				runLen, runStart, last, runAnchor = 1, time.Now(), f, f
 				quickStable = quickFrame
 				out.settledNotDifferent = false
 			}
@@ -4047,17 +4076,35 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 					if out.sawTargetBadgeTransient {
 						log.Printf("youkai: collect: target badge recheck settled viewport=%d target=%d frame=%d", run.viewport, target, f.ID)
 					}
+					acceptPath := "ordinary"
+					anchorFrame := runAnchor
+					if ordinaryStable && acceptSpan < span {
+						out.focusedStableSpan = acceptSpan
+						acceptPath = "focused"
+						run.focusAcceptFocused++
+					} else if !ordinaryStable {
+						out.focusedStableSpan = earlyDetailSpan
+						acceptPath = "early"
+						anchorFrame = earlyAnchor
+						run.focusAcceptEarly++
+					} else {
+						run.focusAcceptOrdinary++
+					}
+					anchorMAD := 0.0
+					if mPixels != nil && anchorFrame.Image != nil && f.Image != nil {
+						anchorMAD = mPixels.storageMaxLineMAD(anchorFrame.Image, f.Image)
+						if anchorMAD > run.focusMaxAnchorMAD {
+							run.focusMaxAnchorMAD = anchorMAD
+						}
+					}
 					if sample != nil {
 						sample.StableAccepted = true
+						sample.AcceptPath = acceptPath
+						sample.AcceptAnchorMaxMAD = anchorMAD
 						sample.DecisionNS = time.Since(run.abTiming.started).Nanoseconds()
 					}
 					out.class = awaitStable
 					out.stable = true
-					if ordinaryStable && acceptSpan < span {
-						out.focusedStableSpan = acceptSpan
-					} else if !ordinaryStable {
-						out.focusedStableSpan = earlyDetailSpan
-					}
 					return out, nil
 				case cmp == DetailSame || cmp == DetailUndecided:
 					// The settled pane is not proven different from the
@@ -4311,7 +4358,17 @@ func (run *inventoryRun) currentList(ctx context.Context) (platform.Frame, error
 					return capture.FrameRegion(ctx, req, region)
 				}
 				matchFrame = func(f platform.Frame) (PageMatch, error) {
-					return run.checkMatchedFrame(f, fast.Match(f))
+					sample := run.storageABFrame(f, "pre_scroll")
+					var started time.Time
+					if sample != nil {
+						started = time.Now()
+					}
+					m := fast.Match(f)
+					if sample != nil {
+						sample.PublicNS = time.Since(started).Nanoseconds()
+						sample.Page = m.Page
+					}
+					return run.checkMatchedFrame(f, m)
 				}
 			}
 		}

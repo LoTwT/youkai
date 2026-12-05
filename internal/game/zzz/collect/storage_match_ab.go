@@ -135,6 +135,8 @@ type storageABFrameTiming struct {
 	AttributableCandidate bool                     `json:"attributable_candidate,omitempty"`
 	StableNotDifferent    bool                     `json:"stable_not_different,omitempty"`
 	StableAccepted        bool                     `json:"stable_accepted,omitempty"`
+	AcceptPath            string                   `json:"accept_path,omitempty"`
+	AcceptAnchorMaxMAD    float64                  `json:"accept_anchor_max_mad,omitempty"`
 	Page                  PageKind                 `json:"page"`
 }
 type storageABVisitFailure struct {

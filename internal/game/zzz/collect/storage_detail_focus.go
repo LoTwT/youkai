@@ -9,13 +9,52 @@ import (
 	"github.com/LoTwT/youkai/internal/platform"
 )
 
-const (
-	focusedDetailSpan      = 24 * time.Millisecond
-	earlyDetailSpan        = 12 * time.Millisecond
-	focusedDetailFloor     = 0
-	focusedClickHold       = 6 * time.Millisecond
-	earlyDetailTextMax     = 0.25
-	earlyFullDetailTextMax = 1.5
+type storageFocusTiming struct {
+	detailSpan       time.Duration
+	earlySpan        time.Duration
+	detailFloor      time.Duration
+	clickHold        time.Duration
+	pollStep         time.Duration
+	confirmCap       time.Duration
+	earlyTextMax     float64
+	earlyFullTextMax float64
+}
+
+// validatedStorageFocusTiming preserves the exact 12f0110 live-verified
+// Windows timing set as a single-line rollback preset.
+var validatedStorageFocusTiming = storageFocusTiming{
+	detailSpan:       40 * time.Millisecond,
+	earlySpan:        25 * time.Millisecond,
+	detailFloor:      0,
+	clickHold:        12 * time.Millisecond,
+	pollStep:         4 * time.Millisecond,
+	confirmCap:       25 * time.Millisecond,
+	earlyTextMax:     0.25,
+	earlyFullTextMax: 0.25,
+}
+
+var tunedStorageFocusTiming = storageFocusTiming{
+	detailSpan:       24 * time.Millisecond,
+	earlySpan:        12 * time.Millisecond,
+	detailFloor:      0,
+	clickHold:        6 * time.Millisecond,
+	pollStep:         3 * time.Millisecond,
+	confirmCap:       12 * time.Millisecond,
+	earlyTextMax:     0.25,
+	earlyFullTextMax: 1.5,
+}
+
+// Switch activeStorageFocusTiming to validatedStorageFocusTiming to roll back
+// the entire detail-focus timing bundle without touching structural fixes.
+var activeStorageFocusTiming = tunedStorageFocusTiming
+
+var (
+	focusedDetailSpan      = activeStorageFocusTiming.detailSpan
+	earlyDetailSpan        = activeStorageFocusTiming.earlySpan
+	focusedDetailFloor     = activeStorageFocusTiming.detailFloor
+	focusedClickHold       = activeStorageFocusTiming.clickHold
+	earlyDetailTextMax     = activeStorageFocusTiming.earlyTextMax
+	earlyFullDetailTextMax = activeStorageFocusTiming.earlyFullTextMax
 )
 
 type storageBadgeAnchor struct {
@@ -44,11 +83,50 @@ func (m *PixelMatcher) storageChangedLine(before, after platform.Frame, prior, c
 	return false
 }
 
+// storageMaxLineMAD returns the largest per-band luminance MAD across all
+// detail OCR lines.
+func (m *PixelMatcher) storageMaxLineMAD(before, after *image.RGBA) float64 {
+	if before == nil || after == nil {
+		return 0
+	}
+	maxMAD := 0.0
+	for _, line := range m.L.DetailLines {
+		if mad := lineMAD(before, after, line.Rect); mad > maxMAD {
+			maxMAD = mad
+		}
+	}
+	return maxMAD
+}
+
 // Agreement in every OCR band prevents the mean across bands from masking
 // a single changing line.
 func (m *PixelMatcher) storageTextWithin(before, after *image.RGBA, tolerance float64) bool {
+	if before == nil || after == nil {
+		return false
+	}
 	for _, line := range m.L.DetailLines {
 		if lineMAD(before, after, line.Rect) >= tolerance {
+			return false
+		}
+	}
+	return true
+}
+
+// coversStorageDetail reports whether f satisfies frameFits and explicitly
+// covers every calibrated detail region (quality badge, detail slot badge, and
+// all detail OCR lines).
+func (m *PixelMatcher) coversStorageDetail(f platform.Frame) bool {
+	if m == nil || !m.valid || !m.frameFits(f) {
+		return false
+	}
+	if !m.L.QualityBadge.Empty() && !f.CoversRegion(m.L.QualityBadge) {
+		return false
+	}
+	if !m.L.DetailPositionBadge.Empty() && !f.CoversRegion(m.L.DetailPositionBadge) {
+		return false
+	}
+	for _, line := range m.L.DetailLines {
+		if !line.Rect.Empty() && !f.CoversRegion(line.Rect) {
 			return false
 		}
 	}
@@ -156,9 +234,9 @@ func focusedStorageDetailRequest(after, previous time.Time, native time.Duration
 	if previous.IsZero() {
 		return platform.FrameRequest{After: after}
 	}
-	earliest := previous.Add(3 * time.Millisecond)
+	earliest := previous.Add(activeStorageFocusTiming.pollStep)
 	if !stableSince.IsZero() && have >= need-1 && span > 0 {
-		next := previous.Add(12 * time.Millisecond)
+		next := previous.Add(activeStorageFocusTiming.confirmCap)
 		boundary := stableSince.Add(span + 2*time.Millisecond)
 		if boundary.Before(next) {
 			next = boundary
