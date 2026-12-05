@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
 	"log"
 	"os"
 	"runtime"
@@ -137,6 +138,18 @@ type storageABFrameTiming struct {
 	StableAccepted        bool                     `json:"stable_accepted,omitempty"`
 	AcceptPath            string                   `json:"accept_path,omitempty"`
 	AcceptAnchorMaxMAD    float64                  `json:"accept_anchor_max_mad,omitempty"`
+	DetailDeferred        bool                     `json:"detail_deferred,omitempty"`
+	DetailPopulated       bool                     `json:"detail_populated,omitempty"`
+	DetailSubstats        int                      `json:"detail_substats,omitempty"`
+	DetailBadgePos        int                      `json:"detail_badge_pos,omitempty"`
+	DetailBadgeConflict   bool                     `json:"detail_badge_conflict,omitempty"`
+	DetailBadgeMaxLuma    uint8                    `json:"detail_badge_max_luma,omitempty"`
+	DetailNameMaxLuma     uint8                    `json:"detail_name_max_luma,omitempty"`
+	DetailSub4Ink         int                      `json:"detail_sub4_ink,omitempty"`
+	DetailDiffBaseline    bool                     `json:"detail_diff_baseline,omitempty"`
+	DetailLinesReady      bool                     `json:"detail_lines_ready,omitempty"`
+	DetailPrevMaxMAD      float64                  `json:"detail_prev_max_mad,omitempty"`
+	ScrollState           string                   `json:"scroll_state,omitempty"`
 	Page                  PageKind                 `json:"page"`
 }
 type storageABVisitFailure struct {
@@ -294,4 +307,51 @@ func storageABFailureCode(err error) string {
 		return "contextDeadline"
 	}
 	return "unclassifiedError"
+}
+
+func populateStorageABDetail(sample *storageABFrameTiming, mPixels *PixelMatcher, baseline, prev, f platform.Frame, m PageMatch, deferred bool) {
+	if sample == nil {
+		return
+	}
+	sample.DetailDeferred = deferred
+	if m.Detail != nil {
+		sample.DetailPopulated = true
+		sample.DetailSubstats = m.Detail.Substats
+		sample.DetailBadgePos = m.Detail.Position.Position
+		sample.DetailBadgeConflict = m.Detail.Position.Conflict
+	}
+	if mPixels == nil || f.Image == nil {
+		return
+	}
+	sample.DetailBadgeMaxLuma = regionMaxLuma(f.Image, mPixels.L.DetailPositionBadge)
+	if name := mPixels.detailLine(LineName); !name.Empty() {
+		sample.DetailNameMaxLuma = regionMaxLuma(f.Image, name)
+	}
+	if !mPixels.L.Substat4Probe.Empty() && mPixels.L.Substat4Probe.In(f.Image.Bounds()) {
+		sample.DetailSub4Ink = mPixels.inkCount(f.Image, mPixels.L.Substat4Probe, mPixels.C.InkThreshold)
+	}
+	if baseline.Image != nil && mPixels.frameFits(baseline) && mPixels.frameFits(f) {
+		sample.DetailDiffBaseline = mPixels.CompareDetail(baseline, f) == DetailDifferent
+	}
+	if m.Detail != nil {
+		sample.DetailLinesReady = mPixels.storageDetailLinesReady(f.Image, m.Detail)
+	}
+	if prev.Image != nil && mPixels.coversStorageDetail(prev) && mPixels.coversStorageDetail(f) {
+		sample.DetailPrevMaxMAD = mPixels.storageMaxLineMAD(prev.Image, f.Image)
+	}
+}
+
+func regionMaxLuma(img *image.RGBA, r image.Rectangle) uint8 {
+	if img == nil || r.Empty() || !r.In(img.Bounds()) {
+		return 0
+	}
+	var maxLuma uint8
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			if l := uint8(grayAt(img, x, y)); l > maxLuma {
+				maxLuma = l
+			}
+		}
+	}
+	return maxLuma
 }

@@ -3716,6 +3716,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	after := run.lastArrived
 	var last platform.Frame
 	var runAnchor platform.Frame
+	var abPrev platform.Frame
 	lastSet := false
 	runLen := 0
 	var runStart time.Time
@@ -3881,6 +3882,16 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				}
 			}
 			unconfirmed, ready, deferred, err := run.storageBadgeDisposition(f, badgeAnchor, baselineDetail, m, target, out.sawTarget, out.sawTargetDetail)
+			if sample != nil {
+				mPixels := candidate.matcher
+				if mPixels == nil {
+					mPixels = storagePixelMatcher(run.inv.matcher())
+				}
+				populateStorageABDetail(sample, mPixels, baseline, abPrev, f, m, deferred)
+				if !f.Reused {
+					abPrev = f
+				}
+			}
 			if err != nil {
 				tracePageUnknownWaitFault(run, target, f, m, err)
 				tracePageUnknownReject(run, f, m, target, err)
@@ -4722,6 +4733,7 @@ func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before pl
 	readFrame := run.view.Frame
 	var pages *scrollPageCache
 	fastScroll := false
+	var lastScrollSample *storageABFrameTiming
 	if matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher); reusePages && storageAction && !confirmEnd && ok {
 		pages = &scrollPageCache{matcher: matcher.PixelMatcher}
 		region := matcher.scrollEvidenceRegion
@@ -4741,6 +4753,7 @@ func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before pl
 		matchFrame = func(f platform.Frame) (PageMatch, error) {
 			var started time.Time
 			sample := run.storageABFrame(f, run.storageABStage())
+			lastScrollSample = sample
 			if sample != nil {
 				started = time.Now()
 			}
@@ -5286,7 +5299,13 @@ func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before pl
 				}
 				out.settleMatch = candidateRel
 				settleStreak++
+				if lastScrollSample != nil {
+					lastScrollSample.ScrollState = "candidate_still"
+				}
 				if scrollSettled(settleStreak, timing.SettleObservations, fastScroll, candidate.ArrivedAt, f.ArrivedAt) {
+					if lastScrollSample != nil {
+						lastScrollSample.ScrollState = "settled"
+					}
 					return settle(f)
 				}
 				continue
@@ -5421,6 +5440,9 @@ func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before pl
 			verdict = waitVerdictDisplaced
 			stillOnly = false
 			settleStreak = 0
+			if lastScrollSample != nil {
+				lastScrollSample.ScrollState = fmt.Sprintf("candidate_%+d", sm.Rows)
+			}
 		case sm.Lost:
 			verdict, stillOnly = waitVerdictLost, false
 		case sm.Stationary:
