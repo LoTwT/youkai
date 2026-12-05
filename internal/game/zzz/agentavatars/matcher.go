@@ -1,21 +1,19 @@
 // Package agentavatars identifies the equipper of a drive disc from the
-// game's circular agent avatars. The fairy catalog provides 57
-// IconRoleCircle images for its 60 agents (1381, 1531 and 1551 have no
-// partnerInfo.iconPath); those images are embedded here so matching never
-// touches the network.
+// game's circular agent avatars. All 65 Nanoka 3.4 catalog agents carry
+// an embedded IconRoleCircle image so matching never touches the network.
 //
 // The matcher is deliberately conservative. It compares the detail-pane
 // avatar (the primary evidence) and the list cell's top-right avatar (the
 // confirmation) against every embedded image, accepts only a clear
 // top-1 with a margin over the runner-up, and reports no id otherwise.
-// Two upstream images (1581 Remielle and 1621 Roxy) are byte-identical;
-// they can therefore never be told apart and always resolve to unknown.
+// If two upstream images ever normalize to identical samples, they are
+// marked ambiguous and always resolve to unknown.
 //
 // Real-frame feasibility is documented in README.md: on the one frame
 // with an independently known equipper (s2-70-unlocked-equipped, Yixuan
 // 1371) no embedded image reaches the acceptance threshold, so production
-// scans keep agentId null until the asset gap is resolved. The synthetic
-// tests below prove the matching machinery itself is sound.
+// scans keep agentId null until the real-frame alignment gap is resolved.
+// The synthetic tests below prove the matching machinery itself is sound.
 package agentavatars
 
 import (
@@ -142,8 +140,9 @@ func New() (*Matcher, error) {
 		}
 		seen[sum] = agent.ID
 	}
-	if len(m.assets) != 57 {
-		return nil, fmt.Errorf("agentavatars: %d embedded avatars, want 57", len(m.assets))
+	want := len(zzz.Agents())
+	if len(m.assets) != want {
+		return nil, fmt.Errorf("agentavatars: %d embedded avatars, want %d", len(m.assets), want)
 	}
 	return m, nil
 }

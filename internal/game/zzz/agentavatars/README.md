@@ -1,20 +1,11 @@
 # 装备者圆形头像资源与匹配
 
-本目录把 fairy 的 60 个代理人目录中 `partnerInfo.iconPath` 指向的 57 张
-`IconRoleCircle` 圆形头像作为离线资源嵌入（`assets/*.webp`，共约
-532 KB），供详情页等级右侧头像与列表格右上角头像的装备者身份匹配使用。
-资源在构建时通过 `go:embed` 打包，运行时不联网。
+本目录把 Nanoka 3.4 资料中全部 65 名代理人的 `IconRoleCircle` 圆形头像作为离线资源嵌入（`assets/*.webp`，共约 796 KB），供详情页等级右侧头像与列表格右上角头像的装备者身份匹配使用。资源在构建时通过 `go:embed` 打包，运行时不联网。
 
-## 来源与缺失
+## 来源与覆盖
 
-- 来源：fairy `packages/data/integrated/agents/<id>/data.json` 的
-  `partnerInfo.iconPath`，按 fairy/nanoka 规则取文件名、扩展名改
-  `.webp`，从 `https://static.nanoka.cc/assets/zzz/` 取得。
-- 57 个可用头像；`1381`（零号·安比）、`1531`（星徽·比利）、
-  `1551`（佩洛伊斯）在 fairy 中没有 `iconPath`，catalog 中 `Avatar`
-  留空，匹配器对它们只能返回 unknown。
-- `1581`（蕾米埃尔）与 `1621`（洛克茜）的上游文件字节完全相同；
-  匹配器检测到相同归一化图像时明确返回 unknown，不按 ID 顺序猜一个。
+- 来源：Nanoka 3.4 代理人快照中 62 名由 `partner_info.icon_path` 直接给出的 `IconRoleCircle*.png`，以及 `1381`（零号·安比）、`1531`（星徽·比利）、`1551`（佩洛伊斯）由索引 `icon`（`IconRole40`/`62`/`63`）对应的 `IconRoleCircle40`/`62`/`63`，扩展名改 `.webp` 后从 `https://static.nanoka.cc/assets/zzz/` 取得（均为 `142×142` 真实头像，65/65 完整覆盖）。
+- 此前 `1581`（蕾米埃尔）与 `1621`（洛克茜）在上游字节相同，现上游 `IconRoleCircle68.webp` 已更新为洛克茜本体，65 张内置头像互不重复；匹配器仍保留相同归一化图像检测作为防御性保护，避免未来上游撞图时按 ID 顺序猜一个。
 
 ## 归一化与判定
 
@@ -31,7 +22,7 @@
    - 详情分和列表分各自 ≥ 0.88；
    - 详情、列表各自的第一名与平均分第一名一致；
    - 第一名与第二名平均分差 ≥ 0.08；
-   - 第一名不是已知的相同头像对（1581/1621）。
+   - 第一名不是相同归一化图像对。
    任一不成立即 `agentId=null`，证据字符串记录最高候选、分数、次优与
    间隔。
 
@@ -54,13 +45,12 @@
 
 ## 测试
 
-- `TestEmbeddedAvatarCatalog`：57 个文件可解码、尺寸 142×142、与
-  catalog 的 `Avatar` 一一对应；3 个缺失 ID 为空。
-- `TestSyntheticMatchesEveryAvailableAgent`：每个资源按真实裁剪几何
-  缩放并加确定性 ±3 噪声后，匹配器返回其 ID（最低分 0.979）；
-  1581/1621 这对相同资源必须返回 unknown。
-- `TestSyntheticAmbiguityStaysUnknown`：混合两个头像或纯色圆盘时
-  不返回 ID。
+- `TestEmbeddedAvatarCatalog`：65 个文件可解码、尺寸 142×142、与
+  catalog 的 `Avatar` 一一对应且互不重复，无孤立文件。
+- `TestSyntheticMatchesEveryAvailableAgent`：全部 65 个资源按真实裁剪几何
+  缩放并加确定性 ±3 噪声后，匹配器返回其 ID。
+- `TestSyntheticAmbiguityStaysUnknown`：混合两个头像、纯色圆盘或注入
+  相同归一化图像对时均不返回 ID。
 - `TestRealFrameIdentityStaysUnknown`：使用本目录 `testdata/` 下从
   `s2-70-unlocked-equipped/frame-0001.png` 裁出的详情（800,250）–
   （844,294）与列表（139,193）–（171,225）头像，断言

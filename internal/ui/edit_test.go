@@ -504,8 +504,8 @@ func TestCatalogChoicesCoverTheFixedTables(t *testing.T) {
 		t.Fatalf("set choices = %d, want the unread option and 32 sets", len(sets))
 	}
 	agents := agentChoices(nil)
-	if len(agents) != 61 {
-		t.Fatalf("agent choices = %d, want the unread option and 60 agents", len(agents))
+	if len(agents) != 66 {
+		t.Fatalf("agent choices = %d, want the unread option and 65 agents", len(agents))
 	}
 	attributes := attributeChoices(nil)
 	if len(attributes) != len(reviewAttributes)+1 {

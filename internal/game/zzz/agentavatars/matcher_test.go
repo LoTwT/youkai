@@ -15,33 +15,21 @@ import (
 	"github.com/LoTwT/youkai/internal/game/zzz"
 )
 
-// TestEmbeddedAvatarCatalog pins the embedded set to the fairy catalog:
-// 57 decodable 142x142 circular icons, the three documented missing ids,
-// and one file per catalog association with no orphans.
+// TestEmbeddedAvatarCatalog pins the embedded set to the Nanoka 3.4
+// catalog: 65 decodable 142x142 circular icons, one file per catalog
+// association with no orphans, and no byte-identical normalized portraits.
 func TestEmbeddedAvatarCatalog(t *testing.T) {
 	agents := zzz.Agents()
-	if len(agents) != 60 {
-		t.Fatalf("catalog has %d agents, want 60", len(agents))
+	if len(agents) != 65 {
+		t.Fatalf("catalog has %d agents, want 65", len(agents))
 	}
-	missing := map[int]bool{1381: true, 1531: true, 1551: true}
-	withAvatar := 0
 	for _, agent := range agents {
-		if missing[agent.ID] {
-			if agent.Avatar != "" {
-				t.Fatalf("agent %d has avatar %q, want none in fairy", agent.ID, agent.Avatar)
-			}
-			if HasAvatar(agent.ID) {
-				t.Fatalf("HasAvatar(%d) = true for a missing asset", agent.ID)
-			}
-			if _, ok := AvatarImage(agent.ID); ok {
-				t.Fatalf("AvatarImage(%d) decoded a missing asset", agent.ID)
-			}
-			continue
-		}
 		if agent.Avatar == "" {
 			t.Fatalf("agent %d (%s) has no embedded avatar", agent.ID, agent.Name)
 		}
-		withAvatar++
+		if !HasAvatar(agent.ID) {
+			t.Fatalf("HasAvatar(%d) = false for catalog avatar %q", agent.ID, agent.Avatar)
+		}
 		img, ok := AvatarImage(agent.ID)
 		if !ok {
 			t.Fatalf("AvatarImage(%d) failed", agent.ID)
@@ -50,11 +38,15 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 			t.Fatalf("agent %d avatar is %v, want %dx%d", agent.ID, got, assetSize, assetSize)
 		}
 	}
-	if withAvatar != 57 {
-		t.Fatalf("%d agents carry an avatar, want 57", withAvatar)
+	if got := EmbeddedAssetCount(); got != 65 {
+		t.Fatalf("embedded files = %d, want 65", got)
 	}
-	if got := EmbeddedAssetCount(); got != 57 {
-		t.Fatalf("embedded files = %d, want 57", got)
+	m, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if len(m.duplicates) != 0 {
+		t.Fatalf("unexpected duplicate embedded portraits: %v", m.duplicates)
 	}
 
 	catalogFiles := make(map[string]bool)
@@ -85,8 +77,7 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 
 // TestSyntheticMatchesEveryAvailableAgent scales each embedded icon into
 // the real detail/list crop geometry, adds deterministic ±3 noise, and
-// requires the matcher to return exactly that id. The upstream duplicate
-// 1581/1621 is the one expected ambiguity: it must return 0.
+// requires the matcher to return exactly that id for all 65 agents.
 func TestSyntheticMatchesEveryAvailableAgent(t *testing.T) {
 	m, err := New()
 	if err != nil {
@@ -95,7 +86,7 @@ func TestSyntheticMatchesEveryAvailableAgent(t *testing.T) {
 	minScore, minID := 1.0, 0
 	for _, agent := range zzz.Agents() {
 		if agent.Avatar == "" {
-			continue
+			t.Fatalf("agent %d has no avatar", agent.ID)
 		}
 		asset, ok := AvatarImage(agent.ID)
 		if !ok {
@@ -103,15 +94,6 @@ func TestSyntheticMatchesEveryAvailableAgent(t *testing.T) {
 		}
 		detail, list := syntheticCrops(asset)
 		res := m.Match(detail, list)
-		if agent.ID == 1581 || agent.ID == 1621 {
-			if res.AgentID != 0 {
-				t.Fatalf("agent %d: duplicate avatar matched %d, want unknown (%s)", agent.ID, res.AgentID, res.Evidence)
-			}
-			if !strings.Contains(res.Evidence, "identical") {
-				t.Fatalf("agent %d: evidence does not name the duplicate ambiguity: %s", agent.ID, res.Evidence)
-			}
-			continue
-		}
 		if res.AgentID != agent.ID {
 			t.Fatalf("agent %d matched %d (score %.3f, second %.3f, margin %.3f): %s",
 				agent.ID, res.AgentID, res.Score, res.Second, res.Margin, res.Evidence)
@@ -155,6 +137,15 @@ func TestSyntheticAmbiguityStaysUnknown(t *testing.T) {
 	draw.Draw(flatList, flatList.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
 	if res := m.Match(flatDetail, flatList); res.AgentID != 0 {
 		t.Fatalf("flat crops matched %d, want unknown: %s", res.AgentID, res.Evidence)
+	}
+
+	dupM := &Matcher{
+		assets:     []asset{m.assets[0], {id: 9999, name: "dup", gray: m.assets[0].gray, rgb: m.assets[0].rgb, mean: m.assets[0].mean, norm: m.assets[0].norm}},
+		duplicates: map[int]int{m.assets[0].id: 9999, 9999: m.assets[0].id},
+	}
+	dupDetail, dupList := syntheticCrops(a)
+	if res := dupM.Match(dupDetail, dupList); res.AgentID != 0 || !strings.Contains(res.Evidence, "identical") {
+		t.Fatalf("duplicate portraits matched %d (%s), want unknown with identical reason", res.AgentID, res.Evidence)
 	}
 }
 

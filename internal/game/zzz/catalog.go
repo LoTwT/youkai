@@ -4,9 +4,10 @@
 // lines the recognition stage reads; page traversal, evidence and the
 // wiring into the scan flow are later M2 work.
 //
-// The tables are a one-time copy from the fairy repository at commit
+// The tables began as a one-time copy from the fairy repository at commit
 // 726c9116eced4c528f11a71f612807d29d8678a4 (Nanoka 3.2 snapshot, 60
-// agents and 30 drive-disc sets), taken 2026-10-18:
+// agents and 30 drive-disc sets), taken 2026-10-18, and were extended
+// against Nanoka 3.4 (65 agents and 32 drive-disc sets):
 //
 //   - sets and agents: packages/data/integrated/drive-discs and
 //     packages/data/integrated/agents — the English detail name is the
@@ -34,8 +35,9 @@ package zzz
 // display name is corrected against real screens (revision 2: the ether
 // correction of 2026-10-19; revision 3: the embedded circular-avatar
 // association of 2026-10-20; revision 4: Nanoka 3.4 drive-disc sets
-// 34300 星之碑 and 34400 赤翼夜曲).
-const CatalogRevision = "4"
+// 34300 星之碑 and 34400 赤翼夜曲; revision 5: Nanoka 3.4 agents
+// 1601/1631/1641/1651/1661 and complete 65/65 circular avatars).
+const CatalogRevision = "5"
 
 // Set is one drive-disc set of the catalog. ID is fairy's numeric entity
 // id and the public structured identity; Key is the internal readable
@@ -67,7 +69,7 @@ type Agent struct {
 	Avatar string
 }
 
-// sets and agents are the full Nanoka 3.2 catalogs, in fairy source-id
+// sets and agents are the full Nanoka 3.4 catalogs, in fairy source-id
 // order. The fairy numeric id is the primary identity; the English source
 // name remains as a per-row comment and its derived key as the internal
 // alias.
@@ -147,33 +149,35 @@ var agents = []Agent{
 	{ID: 1351, Key: "pulchra", Name: "波可娜", Avatar: "IconRoleCircle38"},          // Pulchra
 	{ID: 1361, Key: "trigger", Name: "「扳机」", Avatar: "IconRoleCircle39"},         // Trigger
 	{ID: 1371, Key: "yixuan", Name: "仪玄", Avatar: "IconRoleCircle44"},            // Yixuan
-	// Soldier 0 - Anby: fairy carries no partnerInfo.iconPath.
-	{ID: 1381, Key: "soldier0Anby", Name: "零号·安比"},                          // Soldier 0 - Anby
-	{ID: 1391, Key: "juFufu", Name: "橘福福", Avatar: "IconRoleCircle43"},      // Ju Fufu
-	{ID: 1401, Key: "alice", Name: "爱丽丝", Avatar: "IconRoleCircle46"},       // Alice
-	{ID: 1411, Key: "yuzuha", Name: "柚叶", Avatar: "IconRoleCircle47"},       // Yuzuha
-	{ID: 1421, Key: "panYinhu", Name: "潘引壶", Avatar: "IconRoleCircle45"},    // Pan Yinhu
-	{ID: 1431, Key: "yeShunguang", Name: "叶瞬光", Avatar: "IconRoleCircle55"}, // Ye Shunguang
-	{ID: 1441, Key: "manato", Name: "真斗", Avatar: "IconRoleCircle51"},       // Manato
-	{ID: 1451, Key: "lucia", Name: "卢西娅", Avatar: "IconRoleCircle50"},       // Lucia
-	{ID: 1461, Key: "seed", Name: "「席德」", Avatar: "IconRoleCircle48"},       // Seed
-	{ID: 1471, Key: "banyue", Name: "般岳", Avatar: "IconRoleCircle53"},       // Banyue
-	{ID: 1481, Key: "dialyn", Name: "琉音", Avatar: "IconRoleCircle54"},       // Dialyn
-	{ID: 1491, Key: "sunna", Name: "千夏", Avatar: "IconRoleCircle58"},        // Sunna
-	{ID: 1501, Key: "aria", Name: "爱芮", Avatar: "IconRoleCircle57"},         // Aria
-	{ID: 1511, Key: "nangongYu", Name: "南宫羽", Avatar: "IconRoleCircle59"},   // Nangong Yu
-	{ID: 1521, Key: "cissia", Name: "希希芙", Avatar: "IconRoleCircle60"},      // Cissia
-	// Starlight - Billy: fairy carries no partnerInfo.iconPath.
-	{ID: 1531, Key: "starlightBilly", Name: "星徽·比利"},                     // Starlight - Billy
-	{ID: 1541, Key: "promeia", Name: "普罗米娅", Avatar: "IconRoleCircle61"}, // Promeia
-	// Pyrois: fairy carries no partnerInfo.iconPath.
-	{ID: 1551, Key: "pyrois", Name: "佩洛伊斯"},                               // Pyrois
-	{ID: 1561, Key: "velina", Name: "维琳娜", Avatar: "IconRoleCircle64"},    // Velina
-	{ID: 1571, Key: "norma", Name: "诺姆", Avatar: "IconRoleCircle65"},      // Norma
-	{ID: 1581, Key: "remielle", Name: "蕾米埃尔", Avatar: "IconRoleCircle67"}, // Remielle
-	{ID: 1591, Key: "sigrid", Name: "希格莉德", Avatar: "IconRoleCircle66"},   // Sigrid
-	{ID: 1611, Key: "claret", Name: "克拉蕾", Avatar: "IconRoleCircle1611"},  // Claret
-	{ID: 1621, Key: "roxy", Name: "洛克茜", Avatar: "IconRoleCircle68"},      // Roxy
+	{ID: 1381, Key: "soldier0Anby", Name: "零号·安比", Avatar: "IconRoleCircle40"},   // Soldier 0 - Anby
+	{ID: 1391, Key: "juFufu", Name: "橘福福", Avatar: "IconRoleCircle43"},           // Ju Fufu
+	{ID: 1401, Key: "alice", Name: "爱丽丝", Avatar: "IconRoleCircle46"},            // Alice
+	{ID: 1411, Key: "yuzuha", Name: "柚叶", Avatar: "IconRoleCircle47"},            // Yuzuha
+	{ID: 1421, Key: "panYinhu", Name: "潘引壶", Avatar: "IconRoleCircle45"},         // Pan Yinhu
+	{ID: 1431, Key: "yeShunguang", Name: "叶瞬光", Avatar: "IconRoleCircle55"},      // Ye Shunguang
+	{ID: 1441, Key: "manato", Name: "真斗", Avatar: "IconRoleCircle51"},            // Manato
+	{ID: 1451, Key: "lucia", Name: "卢西娅", Avatar: "IconRoleCircle50"},            // Lucia
+	{ID: 1461, Key: "seed", Name: "「席德」", Avatar: "IconRoleCircle48"},            // Seed
+	{ID: 1471, Key: "banyue", Name: "般岳", Avatar: "IconRoleCircle53"},            // Banyue
+	{ID: 1481, Key: "dialyn", Name: "琉音", Avatar: "IconRoleCircle54"},            // Dialyn
+	{ID: 1491, Key: "sunna", Name: "千夏", Avatar: "IconRoleCircle58"},             // Sunna
+	{ID: 1501, Key: "aria", Name: "爱芮", Avatar: "IconRoleCircle57"},              // Aria
+	{ID: 1511, Key: "nangongYu", Name: "南宫羽", Avatar: "IconRoleCircle59"},        // Nangong Yu
+	{ID: 1521, Key: "cissia", Name: "希希芙", Avatar: "IconRoleCircle60"},           // Cissia
+	{ID: 1531, Key: "starlightBilly", Name: "星徽·比利", Avatar: "IconRoleCircle62"}, // Starlight - Billy
+	{ID: 1541, Key: "promeia", Name: "普罗米娅", Avatar: "IconRoleCircle61"},         // Promeia
+	{ID: 1551, Key: "pyrois", Name: "佩洛伊斯", Avatar: "IconRoleCircle63"},          // Pyrois
+	{ID: 1561, Key: "velina", Name: "维琳娜", Avatar: "IconRoleCircle64"},           // Velina
+	{ID: 1571, Key: "norma", Name: "诺姆", Avatar: "IconRoleCircle65"},             // Norma
+	{ID: 1581, Key: "remielle", Name: "蕾米埃尔", Avatar: "IconRoleCircle67"},        // Remielle
+	{ID: 1591, Key: "sigrid", Name: "希格莉德", Avatar: "IconRoleCircle66"},          // Sigrid
+	{ID: 1601, Key: "sunbringer", Name: "挽昼", Avatar: "IconRoleCircle1601"},      // Sunbringer
+	{ID: 1611, Key: "claret", Name: "克拉蕾", Avatar: "IconRoleCircle1611"},         // Claret
+	{ID: 1621, Key: "roxy", Name: "洛克茜", Avatar: "IconRoleCircle68"},             // Roxy
+	{ID: 1631, Key: "severian", Name: "赛维里安", Avatar: "IconRoleCircle1631"},      // Severian
+	{ID: 1641, Key: "phoenix", Name: "菲欧妮", Avatar: "IconRoleCircle1641"},        // Phoenix
+	{ID: 1651, Key: "kafka", Name: "卡芙卡", Avatar: "IconRoleCircle1651"},          // Kafka
+	{ID: 1661, Key: "robin", Name: "知更鸟", Avatar: "IconRoleCircle1661"},          // Robin
 }
 
 // setByName, setByID and setByKey index the set table; agentByName,
