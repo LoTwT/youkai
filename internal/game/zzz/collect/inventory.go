@@ -771,6 +771,7 @@ type inventoryRun struct {
 	// misses and triggers an ineffective-click retry.
 	clickHoldFallback   bool
 	focusAcceptEarly    int
+	focusAcceptFade     int
 	focusAcceptFocused  int
 	focusAcceptOrdinary int
 	focusMaxAnchorMAD   float64
@@ -3711,6 +3712,19 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	var earlyAnchor platform.Frame
 	var earlyAnchorTol float64
 	var earlyFrames int
+	var fadeSince time.Time
+	var fadeAnchor platform.Frame
+	var fadePrev platform.Frame
+	var fadeFrames int
+	var fadeSubstats int
+	var baselineFadeDim bool
+	if !initial && baseline.Image != nil {
+		if mBase := storagePixelMatcher(run.inv.matcher()); mBase != nil && mBase.coversStorageDetail(baseline) {
+			if name := mBase.detailLine(LineName); !name.Empty() {
+				baselineFadeDim = regionMaxLuma(baseline.Image, name) < 245
+			}
+		}
+	}
 	var quickStable, lineStable bool
 	weakSettleWindowUsed := false
 	after := run.lastArrived
@@ -3734,7 +3748,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 		if focus != nil && (out.sawWeakSelection || out.sawBadgeTransient || targetBadgeAnchor.ID != 0) {
 			focus = nil
 			readFrame = run.view.Frame
-			quickStable, lineStable, earlyFrames = false, false, 0
+			quickStable, lineStable, earlyFrames, fadeFrames = false, false, 0, 0
 		}
 		request := platform.FrameRequest{After: after}
 		if paced {
@@ -3750,9 +3764,13 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				}
 				if earlyFrames >= need-1 {
 					stableSince, pollSpan, pollFrames = earlySince, earlyDetailSpan, earlyFrames
+				} else if fadeFrames >= need-1 {
+					stableSince, pollSpan, pollFrames = fadeSince, activeStorageFocusTiming.fadeLockSpan, fadeFrames
 				} else if earlyFrames > 0 {
 					// A coarse streak can grow while the stricter streak restarts.
 					pollFrames = earlyFrames
+				} else if fadeFrames > 0 {
+					pollFrames = fadeFrames
 				}
 			}
 			request = focusedStorageDetailRequest(after, previousFresh, previousNative, stableSince, pollSpan, pollFrames, need)
@@ -3919,7 +3937,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 					run.lastArrived = f.ArrivedAt
 					after = f.ArrivedAt
 				}
-				runLen, lastSet = 0, false
+				runLen, lastSet, earlyFrames, fadeFrames = 0, false, 0, 0
 				out.settledNotDifferent = false
 				continue
 			}
@@ -3936,7 +3954,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 					run.lastArrived = f.ArrivedAt
 					after = f.ArrivedAt
 				}
-				runLen, lastSet = 0, false
+				runLen, lastSet, earlyFrames, fadeFrames = 0, false, 0, 0
 				out.settledNotDifferent = false
 				continue
 			}
@@ -4004,7 +4022,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			}
 		}
 		if !usable {
-			runLen, lastSet = 0, false
+			runLen, lastSet, earlyFrames, fadeFrames = 0, false, 0, 0
 			out.settledNotDifferent = false
 		} else if out.sawWeakSelection && f.Reused {
 			// A reused frame repeats the preceding fresh observation. It may
@@ -4018,9 +4036,19 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			// the baseline; treating that frame as the transition would
 			// hide an identical neighbour and skip the reference round
 			// trip. Only the stable pane is compared with the baseline.
+			mPixels := candidate.matcher
+			baselineSameByFade := false
 			cmp := DetailSame
 			if !initial {
 				cmp = run.compareDetailBaseline(baseline, f, baselineDetail, m.Detail)
+				if baselineFadeDim && mPixels != nil && baselineDetail != nil && m.Detail != nil &&
+					baselineDetail.Position == m.Detail.Position && baselineDetail.Substats == m.Detail.Substats &&
+					mPixels.storageFadeLinesSame(baseline.Image, f.Image, m.Detail.Substats) {
+					baselineSameByFade = true
+					if cmp == DetailDifferent {
+						cmp = DetailSame
+					}
+				}
 				if cmp == DetailDifferent {
 					// Keep the any-frame evidence for the ineffective-click
 					// gate, which must not retry after a visible change.
@@ -4030,11 +4058,11 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			if sample != nil && sample.FreshByGate && (initial || cmp == DetailDifferent) {
 				sample.AttributableCandidate = true
 			}
-			mPixels := candidate.matcher
 			focusedFrame := focus != nil && fresh && mPixels != nil
 			quickFrame := focusedFrame && cmp == DetailDifferent && mPixels.storageDetailLinesReady(f.Image, m.Detail) &&
 				mPixels.CompareDetail(baseline, f) == DetailDifferent
-			lineChanged := focusedFrame && cmp != DetailDifferent && mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
+			lineChanged := focusedFrame && cmp != DetailDifferent && !baselineSameByFade &&
+				mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
 			samePane := lastSet && run.inv.matcher().CompareDetail(last, f) == DetailSame
 			if samePane && focus != nil {
 				samePane = mPixels != nil &&
@@ -4056,6 +4084,28 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				earlyFrames, earlySince, earlyAnchor, earlyAnchorTol = 1, f.ArrivedAt, f, currentEarlyTol
 			default:
 				earlyFrames++
+			}
+			fadeCfg := activeStorageFocusTiming
+			var namePeak uint8
+			if fadeCfg.fadeLockEnabled && focusedFrame && m.Detail != nil {
+				if name := mPixels.detailLine(LineName); !name.Empty() {
+					namePeak = regionMaxLuma(f.Image, name)
+				}
+			}
+			fadeCandidate := fadeCfg.fadeLockEnabled && focusedFrame && cmp == DetailDifferent &&
+				mPixels.CompareDetail(baseline, f) == DetailDifferent &&
+				m.Detail != nil && (m.Detail.Substats == 3 || m.Detail.Substats == 4) &&
+				namePeak >= fadeCfg.fadeTrackMinLuma
+			switch {
+			case !fadeCandidate:
+				fadeFrames = 0
+			case fadeFrames == 0 || m.Detail.Substats != fadeSubstats ||
+				!mPixels.storageFadeLinesStable(fadePrev.Image, f.Image, m.Detail.Substats, fadeCfg.fadeMinNCC, fadeCfg.fadeMaxRMSE) ||
+				!mPixels.storageFadeLinesStable(fadeAnchor.Image, f.Image, m.Detail.Substats, fadeCfg.fadeMinNCC, fadeCfg.fadeMaxRMSE):
+				fadeFrames, fadeSince, fadeAnchor, fadePrev, fadeSubstats = 1, f.ArrivedAt, f, f, m.Detail.Substats
+			default:
+				fadeFrames++
+				fadePrev = f
 			}
 			if !lastSet {
 				runLen, runStart, last, runAnchor, lastSet = 1, time.Now(), f, f, true
@@ -4081,7 +4131,12 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			floorReached := !now.Before(confirmAfter)
 			ordinaryStable := runLen >= need && now.Sub(runStart) >= acceptSpan && (!quickStable && !lineStable || floorReached)
 			earlyStable := earlyFrames >= need && f.ArrivedAt.Sub(earlySince) >= earlyDetailSpan && floorReached
-			if ordinaryStable || earlyStable {
+			fadeStable := fadeCfg.fadeLockEnabled && quickFrame &&
+				fadeFrames >= need && f.ArrivedAt.Sub(fadeSince) >= fadeCfg.fadeLockSpan &&
+				floorReached && namePeak >= fadeCfg.fadeAcceptMinLuma &&
+				(m.Detail.Substats != 3 || mPixels.storageFadeSubstat3Safe(f.Image, namePeak)) &&
+				storageFadeAuxiliaryReady(focus.list, target, m)
+			if ordinaryStable || earlyStable || fadeStable {
 				switch {
 				case initial || cmp == DetailDifferent || lineStable:
 					if out.sawTargetBadgeTransient {
@@ -4093,16 +4148,21 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 						out.focusedStableSpan = acceptSpan
 						acceptPath = "focused"
 						run.focusAcceptFocused++
-					} else if !ordinaryStable {
+					} else if earlyStable {
 						out.focusedStableSpan = earlyDetailSpan
 						acceptPath = "early"
 						anchorFrame = earlyAnchor
 						run.focusAcceptEarly++
+					} else if fadeStable {
+						out.focusedStableSpan = fadeCfg.fadeLockSpan
+						acceptPath = "fade"
+						anchorFrame = fadeAnchor
+						run.focusAcceptFade++
 					} else {
 						run.focusAcceptOrdinary++
 					}
 					anchorMAD := 0.0
-					if mPixels != nil && anchorFrame.Image != nil && f.Image != nil {
+					if acceptPath != "fade" && mPixels != nil && anchorFrame.Image != nil && f.Image != nil {
 						anchorMAD = mPixels.storageMaxLineMAD(anchorFrame.Image, f.Image)
 						if anchorMAD > run.focusMaxAnchorMAD {
 							run.focusMaxAnchorMAD = anchorMAD

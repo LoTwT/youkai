@@ -222,9 +222,13 @@ func (g glyphSet) valid() bool {
 }
 
 func (g glyphSet) bestScore(img *image.RGBA, window image.Rectangle) (float64, bool) {
+	return g.bestScoreWithMin(img, window, g.minBrightness)
+}
+
+func (g glyphSet) bestScoreWithMin(img *image.RGBA, window image.Rectangle, minBrightness int) (float64, bool) {
 	best := -1.0
 	for _, mask := range g.masks {
-		score, ok := mask.bestF1(img, window, g.minBrightness)
+		score, ok := mask.bestF1(img, window, minBrightness)
 		if ok && score > best {
 			best = score
 		}

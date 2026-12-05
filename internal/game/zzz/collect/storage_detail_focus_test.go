@@ -792,3 +792,213 @@ func (v *scriptedClockRegionView) FrameRegion(ctx context.Context, req platform.
 	}
 	return f, err
 }
+
+func drawPatternedDetailLines(img *image.RGBA, m *PixelMatcher, substats int, peak uint8, variant int) {
+	bg := color.RGBA{R: 15, G: 15, B: 15, A: 255}
+	fg := color.RGBA{R: peak, G: peak, B: peak, A: 255}
+	for idx, line := range m.L.DetailLines {
+		draw.Draw(img, line.Rect, image.NewUniform(bg), image.Point{}, draw.Src)
+		if line.Role == LineSub4 && substats == 3 {
+			continue
+		}
+		// Draw deterministic crisp horizontal/vertical stroke stripes with
+		// variant-specific positions so each disc has realistic text variance.
+		for y := line.Rect.Min.Y + 4; y < line.Rect.Max.Y-4; y++ {
+			for x := line.Rect.Min.X + 10; x < line.Rect.Max.X-10; x++ {
+				if ((x+idx*7+variant*13)%11 < 4) && ((y+idx*3+variant*5)%5 < 3) {
+					img.SetRGBA(x, y, fg)
+				}
+			}
+		}
+	}
+	if substats == 3 {
+		draw.Draw(img, m.L.Substat4Probe, image.NewUniform(bg), image.Point{}, draw.Src)
+	}
+}
+
+func drawDimDetailBadge(img *image.RGBA, m *PixelMatcher, pos int, peak uint8) {
+	bg := color.RGBA{R: 15, G: 15, B: 15, A: 255}
+	draw.Draw(img, m.L.DetailPositionBadge, image.NewUniform(bg), image.Point{}, draw.Src)
+	mask := m.L.DetailPositions[pos-1].masks[0]
+	for y, row := range mask.rows {
+		for x := range len(row) {
+			if row[x] == '#' {
+				img.SetRGBA(m.L.DetailPositionBadge.Min.X+x, m.L.DetailPositionBadge.Min.Y+y, color.RGBA{R: peak, G: peak, B: peak, A: 255})
+			}
+		}
+	}
+}
+
+func TestPositionVerdictDetailAdaptiveThreshold(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	m := storagePixelMatcher(inv.Matcher)
+	for _, tc := range []struct {
+		name string
+		pos  int
+		peak uint8
+		want int
+	}{
+		{name: "full brightness", pos: 3, peak: 255, want: 3},
+		{name: "near full 240", pos: 2, peak: 240, want: 2},
+		{name: "mid fade 180", pos: 5, peak: 180, want: 5},
+		{name: "early fade 140", pos: 6, peak: 140, want: 6},
+		{name: "too dim 95 stays unknown", pos: 4, peak: 95, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := image.NewRGBA(m.L.Content)
+			drawDimDetailBadge(img, m, tc.pos, tc.peak)
+			got := m.positionVerdictDetail(img, m.L.DetailPositionBadge, m.L.DetailPositions)
+			if got.Position != tc.want || got.Conflict {
+				t.Fatalf("positionVerdictDetail(pos=%d peak=%d) = %+v, want position=%d", tc.pos, tc.peak, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStorageFadeLockAcceptsAlphaRampAndGuardsChanges(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	inv.ActionBudget, inv.StableFrames = 10*time.Second, 3
+	inv.DetailStableSpan = 2 * inv.ActionBudget
+	m := storagePixelMatcher(inv.Matcher)
+	const target = 2
+	start := time.Now()
+
+	makeRampFrame := func(id uint64, selected int, badgePos int, peak uint8, variant int, delta time.Duration) platform.Frame {
+		f := storageReviewPixelFrame(m.L, id, 10, 300, 323)
+		f.ArrivedAt = start.Add(delta)
+		weakSelectionReviewBorder(m.L, f, selected, m.C.SelectionHitMin)
+		weakSelectionReviewDetail(m, f, badgePos)
+		drawPatternedDetailLines(f.Image, m, 4, peak, variant)
+		drawDimDetailBadge(f.Image, m, badgePos, peak)
+		// Paint an unlocked TopManagement glyph matching the fixture's unlocked cards.
+		draw.Draw(f.Image, m.L.TopManagement, image.NewUniform(color.RGBA{R: peak, G: peak, B: peak, A: 255}), image.Point{}, draw.Src)
+		return f
+	}
+
+	t.Run("accepts monotonic fade-in ramp at 185 luma", func(t *testing.T) {
+		before := makeRampFrame(1, target-1, 1, 255, 0, 0)
+		// Ramp peak 145 -> 165 -> 188 across 16ms: raw MAD is large (>10),
+		// so earlyStable cannot fire, while fadeLock verifies affine invariance
+		// and accepts on frame 4.
+		frames := []platform.Frame{
+			makeRampFrame(2, target, 3, 145, 1, 95*time.Millisecond),
+			makeRampFrame(3, target, 3, 165, 1, 103*time.Millisecond),
+			makeRampFrame(4, target, 3, 188, 1, 111*time.Millisecond),
+		}
+		view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
+			storageReviewFrames: &storageReviewFrames{frames: frames},
+		}}
+		pre := m.Match(before)
+		run := inventoryRun{
+			inv: inv, view: view, geo: before.Geometry, filterActive: true,
+			listMatch: pre, lastArrived: before.ArrivedAt, newestFrameID: before.ID,
+			rangeProof: positionRange{Verified: true},
+		}
+		run.ledger = run.newStorageLedger(pre, before.ID)
+		out, err := run.awaitDetailFramesWithPacing(t.Context(), before, pre.Detail, target, false, nil, true, before, true)
+		if err != nil || out.class != awaitStable || !out.stable {
+			t.Fatalf("fadeLock wait class=%v stable=%t err=%v", out.class, out.stable, err)
+		}
+		if out.frame.ID != 4 || run.focusAcceptFade != 1 {
+			t.Fatalf("fadeLock frame=%d focusAcceptFade=%d, want frame 4 and fade=1", out.frame.ID, run.focusAcceptFade)
+		}
+	})
+
+	t.Run("dim baseline brightening of same disc stays DetailSame", func(t *testing.T) {
+		// Baseline was captured mid-fade at peak=190 (same slot badge 3, variant 0).
+		// Frames 2..4 merely brighten the exact same disc (variant 0) from 220 -> 240 -> 255:
+		// dim-baseline guard must treat them as DetailSame (settledNotDifferent), never new disc!
+		before := makeRampFrame(1, target-1, 3, 190, 0, 0)
+		frames := []platform.Frame{
+			makeRampFrame(2, target, 3, 220, 0, 10*time.Millisecond),
+			makeRampFrame(3, target, 3, 240, 0, 20*time.Millisecond),
+			makeRampFrame(4, target, 3, 255, 0, 30*time.Millisecond),
+			// Then the real new disc (variant 2) ramps up and accepts.
+			makeRampFrame(5, target, 3, 150, 2, 100*time.Millisecond),
+			makeRampFrame(6, target, 3, 170, 2, 108*time.Millisecond),
+			makeRampFrame(7, target, 3, 192, 2, 116*time.Millisecond),
+		}
+		view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
+			storageReviewFrames: &storageReviewFrames{frames: frames},
+		}}
+		pre := m.Match(before)
+		run := inventoryRun{
+			inv: inv, view: view, geo: before.Geometry, filterActive: true,
+			listMatch: pre, lastArrived: before.ArrivedAt, newestFrameID: before.ID,
+			rangeProof: positionRange{Verified: true},
+		}
+		run.ledger = run.newStorageLedger(pre, before.ID)
+		out, err := run.awaitDetailFramesWithPacing(t.Context(), before, pre.Detail, target, false, nil, true, before, true)
+		if err != nil || out.class != awaitStable || !out.stable {
+			t.Fatalf("wait class=%v stable=%t err=%v", out.class, out.stable, err)
+		}
+		if out.frame.ID != 7 {
+			t.Fatalf("settled on frame %d, want frame 7 (frames 2..4 were same disc brightening)", out.frame.ID)
+		}
+	})
+
+	t.Run("rejects text change, dimming, unsafe 3-substat, and unready auxiliary badges", func(t *testing.T) {
+		a := image.NewRGBA(m.L.Content)
+		b := image.NewRGBA(m.L.Content)
+		c := image.NewRGBA(m.L.Content)
+		drawPatternedDetailLines(a, m, 4, 150, 1)
+		drawPatternedDetailLines(b, m, 4, 190, 1)
+		drawPatternedDetailLines(c, m, 4, 190, 2)
+		if !m.storageFadeLinesStable(a, b, 4, 0.990, 3.5) {
+			t.Fatal("uniform alpha ramp 150->190 must satisfy storageFadeLinesStable")
+		}
+		if m.storageFadeLinesStable(b, a, 4, 0.990, 3.5) {
+			t.Fatal("dimming 190->150 must fail storageFadeLinesStable")
+		}
+		if m.storageFadeLinesStable(a, c, 4, 0.990, 3.5) {
+			t.Fatal("different text content must fail storageFadeLinesStable")
+		}
+		// 3-substat guard rejects peak < 200 and rejects faint ink in Substat4Probe.
+		s3 := image.NewRGBA(m.L.Content)
+		drawPatternedDetailLines(s3, m, 3, 190, 1)
+		if m.storageFadeSubstat3Safe(s3, 190) {
+			t.Fatal("3-substat guard must reject peak 190 (< 200)")
+		}
+		drawPatternedDetailLines(s3, m, 3, 210, 1)
+		if !m.storageFadeSubstat3Safe(s3, 210) {
+			t.Fatal("clean 3-substat at peak 210 must pass storageFadeSubstat3Safe")
+		}
+		// Paint faint 4th substat value ink (luma 55) that misses InkThreshold=60
+		// but is caught by the scaled threshold (~49).
+		for y := m.L.Substat4Probe.Min.Y + 2; y < m.L.Substat4Probe.Min.Y+8; y++ {
+			for x := m.L.Substat4Probe.Min.X + 2; x < m.L.Substat4Probe.Min.X+12; x++ {
+				s3.SetRGBA(x, y, color.RGBA{R: 55, G: 55, B: 55, A: 255})
+			}
+		}
+		if m.storageFadeSubstat3Safe(s3, 210) {
+			t.Fatal("faint 4th substat ink must fail storageFadeSubstat3Safe")
+		}
+		// Auxiliary badge guard checks management and avatar agreement.
+		preList := &ListEvidence{
+			Management: []ManagementState{ManagementLocked},
+			Avatars:    []AvatarState{AvatarPresent},
+		}
+		unready := PageMatch{
+			List:   &ListEvidence{TopManagement: TopManagementUnlocked},
+			Detail: &DetailEvidence{Avatar: AvatarUnknown},
+		}
+		if storageFadeAuxiliaryReady(preList, 0, unready) {
+			t.Fatal("mismatched lock/avatar must fail storageFadeAuxiliaryReady")
+		}
+		ready := PageMatch{
+			List:   &ListEvidence{TopManagement: TopManagementLocked},
+			Detail: &DetailEvidence{Avatar: AvatarPresent},
+		}
+		if !storageFadeAuxiliaryReady(preList, 0, ready) {
+			t.Fatal("matching lock/avatar must pass storageFadeAuxiliaryReady")
+		}
+	})
+}

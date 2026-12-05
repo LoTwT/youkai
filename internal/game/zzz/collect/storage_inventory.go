@@ -148,9 +148,9 @@ func (run *inventoryRun) runStorage(ctx context.Context) (err error) {
 		run.storageComplete = true
 		run.storageBottomVerified = true
 	}
-	if run.focusAcceptEarly+run.focusAcceptFocused+run.focusAcceptOrdinary > 0 {
-		log.Printf("youkai: collect: drive storage detail focus summary: early=%d focused=%d ordinary=%d max_anchor_mad=%.3f click_hold_fallback=%t",
-			run.focusAcceptEarly, run.focusAcceptFocused, run.focusAcceptOrdinary, run.focusMaxAnchorMAD, run.clickHoldFallback)
+	if run.focusAcceptEarly+run.focusAcceptFade+run.focusAcceptFocused+run.focusAcceptOrdinary > 0 {
+		log.Printf("youkai: collect: drive storage detail focus summary: early=%d fade=%d focused=%d ordinary=%d max_anchor_mad=%.3f click_hold_fallback=%t",
+			run.focusAcceptEarly, run.focusAcceptFade, run.focusAcceptFocused, run.focusAcceptOrdinary, run.focusMaxAnchorMAD, run.clickHoldFallback)
 	}
 	if a := run.abTiming; a != nil {
 		a.stage = "collector_finish"
