@@ -246,6 +246,10 @@ func structuredDisc(obs Observation, lines []RecognizedLine) *zzz.StructuredDisc
 		if name == "拂晓行纪" && suffix == "41" && obs.Position == 4 {
 			detail.Set = "拂晓行纪[4]"
 		}
+		if name == "山大王" && len(suffix) == 2 && suffix[1] == '1' &&
+			(obs.Position == 4 || obs.Position == 6) && suffix[0] == '0'+byte(obs.Position) {
+			detail.Set = fmt.Sprintf("山大王[%d]", obs.Position)
+		}
 		if found && len(suffix) == 1 && suffix[0] == '0'+byte(obs.Position) {
 			if _, known := zzz.LookupSetByName(strings.TrimSpace(name)); known {
 				detail.Set = strings.TrimSpace(detail.Set) + "]"
