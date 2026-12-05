@@ -9,11 +9,14 @@
 // If two upstream images ever normalize to identical samples, they are
 // marked ambiguous and always resolve to unknown.
 //
-// Real-frame feasibility is documented in README.md: on the one frame
-// with an independently known equipper (s2-70-unlocked-equipped, Yixuan
-// 1371) no embedded image reaches the acceptance threshold, so production
-// scans keep agentId null until the real-frame alignment gap is resolved.
-// The synthetic tests below prove the matching machinery itself is sound.
+// Real-frame status is documented in README.md: on the checked-in real
+// frame with an independently known equipper (s2-70-unlocked-equipped,
+// Yixuan 1371) no embedded default portrait reaches the acceptance
+// threshold, so that sample resolves to unknown (agentId=null).
+// Match is wired into observation projection whenever equipment presence
+// is confirmed, while drive-storage automatic equipper identification has
+// not yet been field-verified. The synthetic tests prove the matching
+// machinery itself is sound.
 package agentavatars
 
 import (

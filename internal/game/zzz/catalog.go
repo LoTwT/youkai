@@ -60,12 +60,13 @@ type Agent struct {
 	ID   int
 	Key  string
 	Name string
-	// Avatar is the embedded circular-icon resource's base name from
-	// fairy's partnerInfo.iconPath (the directory and .png suffix are
-	// dropped), or empty when fairy has no IconRoleCircle for the agent.
-	// The agentavatars package embeds one webp per non-empty value; an
-	// empty value means identity matching must report unknown, never a
-	// nearby id.
+	// Avatar is the required default embedded circular-icon resource base
+	// name, taken from Nanoka's partner_info.icon_path (dropping directory
+	// and .png) or derived from the character index icon (IconRole* ->
+	// IconRoleCircle*) when partner_info.icon_path is absent. Every catalog
+	// agent must carry a non-empty default Avatar; agentavatars.New fails if
+	// any catalog entry is missing its default asset (optional alt-skin
+	// portraits may remain absent when unavailable upstream).
 	Avatar string
 }
 
