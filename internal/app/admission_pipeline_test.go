@@ -199,3 +199,49 @@ func TestPipelinedCheckpointPreservesChangesDuringSave(t *testing.T) {
 		t.Fatalf("save state = %+v with %d changes pending, want two saved items and one pending change", st, d.sinceSave)
 	}
 }
+
+func TestBatchEvidenceDuplicatePreservesPackLocation(t *testing.T) {
+	store, err := record.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "packed-evidence-duplicate"
+	d := newPipelinedDeliverer(t, store, id)
+	d.batchEvidence = true
+
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Pix[0] = 0x7f
+	encoded, err := encodeEvidenceBytes(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate evidence.pack as if a prior attempt wrote this crop already.
+	pre := store.WriteEvidencePackBatch(id, []record.EvidenceWrite{{
+		ID:  evidenceID(1, 0),
+		PNG: encoded,
+	}})
+	if pre[0].Err != nil {
+		t.Fatalf("pre-write pack: %v", pre[0].Err)
+	}
+
+	obs := Observation{Lines: []LineCrop{{Role: "name", Image: img}}}
+	if err := d.Admitted(1, obs); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.persistAdmission(1, obs); err != nil {
+		t.Fatalf("persistAdmission on existing packed evidence: %v", err)
+	}
+	if err := d.Deliver(scan.Record{Seq: 1, State: scan.StateProduced, Result: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.finish(scan.Snapshot{End: scan.EndCompleted}); err != nil {
+		t.Fatalf("finish failed (likely lost Pack/Offset on ErrEvidenceExists): %v", err)
+	}
+	rec, err := store.LoadLatest(context.Background(), id)
+	if err != nil {
+		t.Fatalf("LoadLatest: %v", err)
+	}
+	if len(rec.Checkpoint.Evidence) != 1 || rec.Checkpoint.Evidence[0].Pack != record.DefaultEvidencePack || rec.Checkpoint.Evidence[0].Offset != pre[0].File.Offset {
+		t.Fatalf("saved evidence = %+v, want pack %q offset %d", rec.Checkpoint.Evidence, record.DefaultEvidencePack, pre[0].File.Offset)
+	}
+}

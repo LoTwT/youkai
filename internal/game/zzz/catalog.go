@@ -33,8 +33,9 @@ package zzz
 // example when new sets or agents are added after a game update, or a
 // display name is corrected against real screens (revision 2: the ether
 // correction of 2026-10-19; revision 3: the embedded circular-avatar
-// association of 2026-10-20).
-const CatalogRevision = "3"
+// association of 2026-10-20; revision 4: Nanoka 3.4 drive-disc sets
+// 34300 星之碑 and 34400 赤翼夜曲).
+const CatalogRevision = "4"
 
 // Set is one drive-disc set of the catalog. ID is fairy's numeric entity
 // id and the public structured identity; Key is the internal readable
@@ -105,6 +106,8 @@ var sets = []Set{
 	{ID: 34000, Key: "theSkyAblaze", Name: "拂晓行纪"},        // The Sky Ablaze
 	{ID: 34100, Key: "featheredFate", Name: "谶羽之誓"},       // Feathered Fate
 	{ID: 34200, Key: "thornedRose", Name: "荆棘玫瑰"},         // Thorned Rose
+	{ID: 34300, Key: "monumentOfTheStar", Name: "星之碑"},    // Monument of the Star
+	{ID: 34400, Key: "bloodwingNocturne", Name: "赤翼夜曲"},   // Bloodwing Nocturne
 }
 
 var agents = []Agent{

@@ -38,22 +38,23 @@ func ConvertBGRA(src []byte, width, height int) (*CapturedImage, error) {
 	if len(src) != width*height*4 {
 		return nil, fmt.Errorf("buffer of %d bytes does not hold a %d×%d BGRA image", len(src), width, height)
 	}
+	n := width * height * 4
+	dst := make([]byte, n)
 	im := &CapturedImage{
 		Width:  width,
 		Height: height,
 		Stride: 4 * width,
-		Pixels: make([]byte, width*height*4),
+		Pixels: dst,
 	}
-	for i := 0; i < width*height; i++ {
-		s := 4 * i
-		d := 4 * i
-		b := src[s]
-		g := src[s+1]
-		r := src[s+2]
-		im.Pixels[d] = r
-		im.Pixels[d+1] = g
-		im.Pixels[d+2] = b
-		im.Pixels[d+3] = 0xFF
+	if n > 0 {
+		_ = src[n-1]
+		_ = dst[n-1]
+		for i := 0; i < n; i += 4 {
+			dst[i] = src[i+2]
+			dst[i+1] = src[i+1]
+			dst[i+2] = src[i]
+			dst[i+3] = 0xFF
+		}
 	}
 	return im, nil
 }

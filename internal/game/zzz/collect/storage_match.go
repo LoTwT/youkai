@@ -226,10 +226,10 @@ func countOccupied(occupied []bool) int {
 	return n
 }
 
-// positionVerdictDetail keeps the pre-C1 detail-pane rule. The same-offset
-// runner-up recheck was calibrated only on card badges; details use a
-// different glyph size and margin and remain unchanged until their own
-// evidence exists.
+// positionVerdictDetail keeps the pre-C1 detail-pane rule at full brightness
+// and adds a contrast-scaled fallback for mid-fade-in detail frames whose peak
+// brightness is below full white (keeping the same minScore and a stricter
+// runner-up margin).
 func (m *PixelMatcher) positionVerdictDetail(img *image.RGBA, window image.Rectangle, templates [6]glyphSet) PositionVerdict {
 	if img == nil || window.Empty() || !window.In(img.Bounds()) {
 		return PositionVerdict{}
@@ -252,11 +252,62 @@ func (m *PixelMatcher) positionVerdictDetail(img *image.RGBA, window image.Recta
 			second = score
 		}
 	}
+	if bestPosition != 0 && best >= 0 && best >= bestSet.minScore {
+		if second >= 0 && best-second < bestSet.minMargin {
+			return PositionVerdict{Conflict: true}
+		}
+		return PositionVerdict{Position: bestPosition}
+	}
+	// Mid-fade-in fallback: when the fixed 180 threshold finds no match because
+	// the detail panel is still ramping up from black, scale the binarization
+	// threshold proportionally to the window's live contrast range and require
+	// an extra 0.02 runner-up margin.
+	minAvg, maxAvg := 255, 0
+	for y := window.Min.Y; y < window.Max.Y; y++ {
+		for x := window.Min.X; x < window.Max.X; x++ {
+			off := img.PixOffset(x, y)
+			avg := (int(img.Pix[off]) + int(img.Pix[off+1]) + int(img.Pix[off+2])) / 3
+			if avg < minAvg {
+				minAvg = avg
+			}
+			if avg > maxAvg {
+				maxAvg = avg
+			}
+		}
+	}
+	if maxAvg < 115 || maxAvg >= 252 || maxAvg-minAvg < 90 {
+		return PositionVerdict{}
+	}
+	bestPosition, best, second = 0, -1.0, -1.0
+	bestSet = glyphSet{}
+	for i, set := range templates {
+		if !set.valid() {
+			continue
+		}
+		scaledMin := minAvg + ((set.minBrightness-15)*(maxAvg-minAvg))/(255-15)
+		if scaledMin < 65 {
+			scaledMin = 65
+		}
+		if scaledMin >= set.minBrightness {
+			scaledMin = set.minBrightness - 1
+		}
+		score, ok := set.bestScoreWithMin(img, window, scaledMin)
+		if !ok {
+			continue
+		}
+		switch {
+		case best < 0 || score > best:
+			second = best
+			best, bestPosition, bestSet = score, i+1, set
+		case second < 0 || score > second:
+			second = score
+		}
+	}
 	if bestPosition == 0 || best < 0 || best < bestSet.minScore {
 		return PositionVerdict{}
 	}
-	if second >= 0 && best-second < bestSet.minMargin {
-		return PositionVerdict{Conflict: true}
+	if second >= 0 && best-second < bestSet.minMargin+0.02 {
+		return PositionVerdict{}
 	}
 	return PositionVerdict{Position: bestPosition}
 }

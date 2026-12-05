@@ -21,6 +21,11 @@ func TestStructuredDiscRepairsTruncatedConfirmedSlot(t *testing.T) {
 		{"河豚电音[", 1, false},
 		{"河豚电音[[1", 1, false},
 		{"不存在的套装[1", 1, false},
+		{"山大王[41", 4, true},
+		{"山大王[61", 6, true},
+		{"山大王[41", 6, false},
+		{"山大王[41", 0, false},
+		{"山大王[42", 4, false},
 	} {
 		lines := detailLines()
 		lines[0].Text = tc.line

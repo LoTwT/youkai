@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -82,12 +83,13 @@ type lineRecognizer struct {
 		Recognize(context.Context, image.Image) (recognition.Result, error)
 		Close() error
 	}
-	cacheMu sync.Mutex
-	cache   map[ocrLineKey]cachedOCRLine
-	closed  bool
+	cacheMu   sync.Mutex
+	cache     map[ocrLineKey]cachedOCRLine
+	prevCache map[ocrLineKey]cachedOCRLine
+	closed    bool
 }
 
-const ocrLineCacheCapacity = 4096
+const ocrLineCacheCapacity = 8192
 
 type ocrLineKey struct {
 	size   image.Point
@@ -95,7 +97,7 @@ type ocrLineKey struct {
 }
 
 type cachedOCRLine struct {
-	pixels string
+	pixels []byte
 	result recognition.Result
 }
 
@@ -111,9 +113,24 @@ func (r *lineRecognizer) recognizeLine(ctx context.Context, img image.Image) (re
 		return r.rec.Recognize(ctx, img)
 	}
 	entry, found := r.cache[key]
+	if !found && r.prevCache != nil {
+		if prevEntry, ok := r.prevCache[key]; ok {
+			entry, found = prevEntry, true
+			if bytes.Equal(entry.pixels, pixels) {
+				if r.cache == nil {
+					r.cache = make(map[ocrLineKey]cachedOCRLine)
+				}
+				if len(r.cache) >= ocrLineCacheCapacity {
+					r.prevCache = r.cache
+					r.cache = make(map[ocrLineKey]cachedOCRLine)
+				}
+				r.cache[key] = entry
+			}
+		}
+	}
 	r.cacheMu.Unlock()
 	// Compare the visible bytes so even a digest collision cannot yield a hit.
-	if found && entry.pixels == string(pixels) {
+	if found && bytes.Equal(entry.pixels, pixels) {
 		if err := ctx.Err(); err != nil {
 			return recognition.Result{}, err
 		}
@@ -133,10 +150,15 @@ func (r *lineRecognizer) recognizeLine(ctx context.Context, img image.Image) (re
 	}
 	if len(r.cache) >= ocrLineCacheCapacity {
 		if _, exists := r.cache[key]; !exists {
-			clear(r.cache)
+			// Rotate current generation to previous so hot entries remain
+			// promotable instead of suffering a full-cache cliff eviction.
+			r.prevCache = r.cache
+			r.cache = make(map[ocrLineKey]cachedOCRLine)
 		}
 	}
-	r.cache[key] = cachedOCRLine{pixels: string(pixels), result: result}
+	copied := make([]byte, len(pixels))
+	copy(copied, pixels)
+	r.cache[key] = cachedOCRLine{pixels: copied, result: result}
 	return result, nil
 }
 
@@ -224,6 +246,10 @@ func structuredDisc(obs Observation, lines []RecognizedLine) *zzz.StructuredDisc
 		if name == "拂晓行纪" && suffix == "41" && obs.Position == 4 {
 			detail.Set = "拂晓行纪[4]"
 		}
+		if name == "山大王" && len(suffix) == 2 && suffix[1] == '1' &&
+			(obs.Position == 4 || obs.Position == 6) && suffix[0] == '0'+byte(obs.Position) {
+			detail.Set = fmt.Sprintf("山大王[%d]", obs.Position)
+		}
 		if found && len(suffix) == 1 && suffix[0] == '0'+byte(obs.Position) {
 			if _, known := zzz.LookupSetByName(strings.TrimSpace(name)); known {
 				detail.Set = strings.TrimSpace(detail.Set) + "]"
@@ -283,6 +309,7 @@ func (r *lineRecognizer) Close() error {
 	r.cacheMu.Lock()
 	r.closed = true
 	clear(r.cache)
+	clear(r.prevCache)
 	r.cacheMu.Unlock()
 	return r.rec.Close()
 }

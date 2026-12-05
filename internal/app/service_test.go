@@ -1211,11 +1211,12 @@ func TestCrashedSessionKeepsAdmittedObservations(t *testing.T) {
 	deliverer := newRecordDeliverer(store, shell, nil)
 	gate := make(chan struct{})
 	recognizer := newStallingRecognizer(12, 5*time.Millisecond, gate)
+	const completed = 12
 	const capacity = scanPipelineCapacity
 	session, err := scan.Start(scan.Config{
 		ID:         scan.ID(id),
 		Capacity:   capacity,
-		Controller: admitNController(40),
+		Controller: admitNController(completed + capacity + 20),
 		Recognizer: recognizer,
 		Deliverer:  deliverer,
 		OnAdmit:    deliverer.Admitted,
@@ -1231,7 +1232,6 @@ func TestCrashedSessionKeepsAdmittedObservations(t *testing.T) {
 	// The stalling recognizer holds one slot and stops completing; the
 	// producer keeps the pipeline full, so admissions settle at
 	// completed + capacity and no further checkpoint is written.
-	const completed = 12
 	wantCaptured := completed + capacity
 	waitFor(t, 30*time.Second, "the stalled admissions", func() bool {
 		snap := session.Snapshot()

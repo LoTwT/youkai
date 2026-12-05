@@ -22,3 +22,6 @@ mygo_windows_*.syso
 
 # Lody session data
 .lody/
+
+# Artideck local workspace artifacts
+.artideck/

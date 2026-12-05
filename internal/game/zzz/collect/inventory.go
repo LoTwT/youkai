@@ -297,6 +297,9 @@ type Observation struct {
 	// preceded this admission in the same position, if any, and is empty
 	// once a capture has carried it.
 	ScrollEvidence string `json:"scrollEvidence,omitempty"`
+	// FadeGain is the inverse-alpha linear scale (>1.0) applied to detail
+	// line crops when drive-storage fadeLock admitted a mid-fade frame.
+	FadeGain float64 `json:"fadeGain,omitempty"`
 	// Lines are the detail pane's line regions actually present on this
 	// disc, in reading order: name, level, main, sub1..sub3 and, only for
 	// a four-substat disc, sub4.
@@ -644,6 +647,8 @@ func (inv *Inventory) Collect(ctx context.Context, sess platform.Session, h *sca
 		h:    h,
 		geo:  inv.boundGeometry,
 	}
+	run.startDiagnostics()
+	defer run.closeDiagnostics()
 	if inv.storagePage() {
 		return run.runStorage(ctx)
 	}
@@ -742,6 +747,8 @@ type inventoryRun struct {
 	// positions. Neither counter feeds a navigation decision.
 	diagnosticOKManifests int
 	diagnosticOKImages    int
+	diagQueue             chan func()
+	diagDone              chan struct{}
 	// pageUnknownTrace is a QA-only in-memory ring for the first
 	// PageUnknown rejection inside a normal storage target wait. Normal
 	// builds use an empty no-op type.
@@ -762,6 +769,15 @@ type inventoryRun struct {
 	storageTopVerified    bool
 	storageBottomVerified bool
 	storageComplete       bool
+	// clickHoldFallback switches the remainder of this scan back to the
+	// platform default click hold (60 ms) once any short focusedClickHold
+	// misses and triggers an ineffective-click retry.
+	clickHoldFallback   bool
+	focusAcceptEarly    int
+	focusAcceptFade     int
+	focusAcceptFocused  int
+	focusAcceptOrdinary int
+	focusMaxAnchorMAD   float64
 }
 
 // positionTiming is one wheel position's preparation stage durations for
@@ -1787,7 +1803,7 @@ func (run *inventoryRun) confirmTop(ctx context.Context) (*failureFrames, error)
 		// Release the previous wait's trace before the next wait allocates
 		// its own; two capped traces must not be live together.
 		lastOut = scrollOutcome{}
-		out, err := run.awaitScroll(ctx, before)
+		out, err := run.awaitTopConfirmScroll(ctx, before)
 		if err != nil {
 			return nil, err
 		}
@@ -2333,9 +2349,13 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		// One short click on the target slot (T5 §4: 再发一次短点击).
 		clickStart := time.Now()
 		var hold time.Duration
-		if focusedInput && preSelected == i-1 {
-			hold = 20 * time.Millisecond
+		if focusedInput && !run.clickHoldFallback && preSelected == i-1 {
+			m := storagePixelMatcher(run.inv.matcher())
+			if m != nil && m.coversStorageDetail(pre.frame) && run.focusedStorageAnchor(m, pre.frame, i) != nil {
+				hold = focusedClickHold
+			}
 		}
+		clickUsedFocusedHold := hold > 0
 		res := run.view.Dispatch(platform.InputOp{
 			Kind:     platform.InputClick,
 			Geometry: run.geo,
@@ -2402,6 +2422,11 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 			}
 			if run.ineffectiveClick(out, baseline, preSelected) {
 				if attempt < run.inv.maxRetries() {
+					if clickUsedFocusedHold && !run.clickHoldFallback {
+						run.clickHoldFallback = true
+						log.Printf("youkai: collect: focused click hold %s missed %s; falling back to default click hold for the rest of the scan",
+							focusedClickHold, target)
+					}
 					// The click verifiably did nothing: re-establish every
 					// precondition and re-dispatch within the bound.
 					slot.Discard()
@@ -2538,6 +2563,7 @@ func (run *inventoryRun) referenceSlot(m PageMatch, target, previous int) (int, 
 	targetRow, targetColumn := l.slotPosition(target)
 	best, bestDistance := -1, 0
 	bestDifferent := false
+	bestSafeRow := false
 	targetPosition := 0
 	if run.inv.storagePage() && run.inv.fullScope() && m.List.Positions[target].known() {
 		targetPosition = m.List.Positions[target].Position
@@ -2553,10 +2579,23 @@ func (run *inventoryRun) referenceSlot(m PageMatch, target, previous int) (int, 
 			}
 		}
 		row, column := l.slotPosition(i)
+		// Clicking the top row while !Top or the bottom row while !Bottom
+		// triggers ZZZ's drive-storage auto-scroll, shifting the grid out
+		// from under the reference round trip. Prefer interior rows first.
+		safeRow := true
+		if run.inv.storagePage() && l.Rows >= 3 {
+			if (row == 0 && !m.List.Top) || (row == l.Rows-1 && !m.List.Bottom) {
+				safeRow = false
+			}
+		}
 		distance := absInt(row-targetRow) + absInt(column-targetColumn)
 		different := targetPosition != 0 && m.List.Positions[i].known() && m.List.Positions[i].Position != targetPosition
-		if best < 0 || (different && !bestDifferent) || (different == bestDifferent && distance < bestDistance) {
-			best, bestDistance, bestDifferent = i, distance, different
+		better := best < 0 ||
+			(safeRow && !bestSafeRow) ||
+			(safeRow == bestSafeRow && different && !bestDifferent) ||
+			(safeRow == bestSafeRow && different == bestDifferent && distance < bestDistance)
+		if better {
+			best, bestDistance, bestDifferent, bestSafeRow = i, distance, different, safeRow
 		}
 	}
 	return best, best >= 0
@@ -3096,6 +3135,7 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 		ManagementEvidence: managementEvidence,
 		EquippedState:      equippedState,
 		EquippedEvidence:   equippedEvidence,
+		FadeGain:           out.fadeGain,
 		Lines:              run.inv.Layout.detailLines(out.match.Detail.Substats),
 		Context:            run.inv.Layout.contextLines(i),
 		VisitIndex:         run.visitIndex + 1,
@@ -3422,19 +3462,20 @@ func unknownOnlyBadgeCount(list ListEvidence) int {
 	return unreadable
 }
 
-// storageTargetBadgeMayWait permits only the observed full-scan 1-badge dropout.
+// storageTargetBadgeMayWait permits a bounded stationary wait when a confirmed
+// full-scan target card badge transiently drops out during detail recovery.
 // It provides no position verdict and never writes the ledger.
-func (run *inventoryRun) storageTargetBadgeMayWait(anchor, f platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target int, seenTarget, seenTargetDetail bool) bool {
+func (run *inventoryRun) storageTargetBadgeMayWait(anchor, f platform.Frame, baselineDetail *DetailEvidence, m PageMatch, target, expectedPos int, seenTarget, seenTargetDetail bool) bool {
 	if !run.inv.fullScope() || f.Reused || anchor.ID == 0 || f.ID <= anchor.ID ||
 		!f.ArrivedAt.After(anchor.ArrivedAt) || (seenTarget && m.List.Selected != target) {
 		return false
 	}
 	if seenTargetDetail {
-		if m.Detail == nil || m.Detail.Position != (PositionVerdict{Position: 1}) ||
+		if m.Detail == nil || m.Detail.Position != (PositionVerdict{Position: expectedPos}) ||
 			m.Detail.Quality != QualityS || m.Detail.Substats == 0 {
 			return false
 		}
-	} else if m.Detail != nil && m.Detail.Position.known() && m.Detail.Position.Position != 1 &&
+	} else if m.Detail != nil && m.Detail.Position.known() && m.Detail.Position.Position != expectedPos &&
 		(baselineDetail == nil || m.Detail.Position != baselineDetail.Position) {
 		return false
 	}
@@ -3470,8 +3511,8 @@ func (run *inventoryRun) storageBadgeDisposition(f platform.Frame, badgeAnchor p
 	}
 	targetCell := cells[target]
 	targetPos := m.List.Positions[target]
-	targetUnconfirmed := targetCell.State != "" && targetCell.Position == 1 && targetPos == (PositionVerdict{}) &&
-		run.storageTargetBadgeMayWait(badgeAnchor, f, baselineDetail, m, target, seenTarget, seenTargetDetail)
+	targetUnconfirmed := targetCell.State != "" && targetCell.Position >= 1 && targetCell.Position <= 6 && targetPos == (PositionVerdict{}) &&
+		run.storageTargetBadgeMayWait(badgeAnchor, f, baselineDetail, m, target, targetCell.Position, seenTarget, seenTargetDetail)
 	if !targetUnconfirmed && (targetCell.State == "" || !targetPos.known() || targetPos.Position != targetCell.Position) {
 		var detailPos PositionVerdict
 		if m.Detail != nil {
@@ -3669,13 +3710,15 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	var targetBadgeAnchor platform.Frame
 	readFrame := run.view.Frame
 	var focus *storageBadgeAnchor
+	var preFocusList *ListEvidence
 	var confirmAfter time.Time
 	if capture, ok := run.view.(platform.SparseRegionFramer); run.inv.focusedStorageDetail && paced && ok {
 		m := storagePixelMatcher(run.inv.matcher())
-		if m.L.Image == image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) &&
-			!m.storageEvidence.Empty() && m.storageEvidence.In(preClick.Content) {
+		if m != nil && m.L.Image == image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) &&
+			!m.storageEvidence.Empty() && m.storageEvidence.In(preClick.Content) && m.coversStorageDetail(preClick) {
 			focus = run.focusedStorageAnchor(m, preClick, target)
 			if focus != nil {
+				preFocusList = focus.list
 				readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
 					return capture.FrameRegions(ctx, req, m.storageTiles)
 				}
@@ -3686,11 +3729,28 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	var previousFresh time.Time
 	var previousNative time.Duration
 	var earlySince time.Time
+	var earlyAnchor platform.Frame
+	var earlyAnchorTol float64
 	var earlyFrames int
+	var fadeSince time.Time
+	var fadeAnchor platform.Frame
+	var fadePrev platform.Frame
+	var fadeFrames int
+	var fadeSubstats int
+	var baselineFadeDim bool
+	if !initial && baseline.Image != nil {
+		if mBase := storagePixelMatcher(run.inv.matcher()); mBase != nil && mBase.coversStorageDetail(baseline) {
+			if name := mBase.detailLine(LineName); !name.Empty() {
+				baselineFadeDim = regionMaxLuma(baseline.Image, name) < 245
+			}
+		}
+	}
 	var quickStable, lineStable bool
 	weakSettleWindowUsed := false
 	after := run.lastArrived
 	var last platform.Frame
+	var runAnchor platform.Frame
+	var abPrev platform.Frame
 	lastSet := false
 	runLen := 0
 	var runStart time.Time
@@ -3708,13 +3768,20 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 		if focus != nil && (out.sawWeakSelection || out.sawBadgeTransient || targetBadgeAnchor.ID != 0) {
 			focus = nil
 			readFrame = run.view.Frame
-			quickStable, lineStable, earlyFrames = false, false, 0
+			quickStable, lineStable, earlyFrames, fadeFrames = false, false, 0, 0
 		}
+		weakFullFocus := preFocusList != nil && out.sawWeakSelection && !out.sawBadgeTransient && targetBadgeAnchor.ID == 0
+		weakFullRecoveredPoll := weakFullFocus && !out.weakSinceStrong && out.lastVerifiedFrame.ID != 0
 		request := platform.FrameRequest{After: after}
 		if paced {
 			request = pacedStorageDetailRequest(after, previousFresh)
 		}
-		if focus != nil {
+		// While weakSinceStrong is still active, keep the 40 ms paced hold so
+		// a ~15 ms selection-border transition finishes before the next full
+		// frame instead of sampling a second consecutive weak frame. Only
+		// resume focused polling after a fresh full frame has restored strong
+		// selection.
+		if focus != nil || weakFullRecoveredPoll {
 			var stableSince time.Time
 			pollSpan, pollFrames := span, runLen
 			if lastSet {
@@ -3724,9 +3791,13 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				}
 				if earlyFrames >= need-1 {
 					stableSince, pollSpan, pollFrames = earlySince, earlyDetailSpan, earlyFrames
+				} else if fadeFrames >= need-1 {
+					stableSince, pollSpan, pollFrames = fadeSince, activeStorageFocusTiming.fadeLockSpan, fadeFrames
 				} else if earlyFrames > 0 {
 					// A coarse streak can grow while the stricter streak restarts.
 					pollFrames = earlyFrames
+				} else if fadeFrames > 0 {
+					pollFrames = fadeFrames
 				}
 			}
 			request = focusedStorageDetailRequest(after, previousFresh, previousNative, stableSince, pollSpan, pollFrames, need)
@@ -3856,6 +3927,16 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				}
 			}
 			unconfirmed, ready, deferred, err := run.storageBadgeDisposition(f, badgeAnchor, baselineDetail, m, target, out.sawTarget, out.sawTargetDetail)
+			if sample != nil {
+				mPixels := candidate.matcher
+				if mPixels == nil {
+					mPixels = storagePixelMatcher(run.inv.matcher())
+				}
+				populateStorageABDetail(sample, mPixels, baseline, abPrev, f, m, deferred)
+				if !f.Reused {
+					abPrev = f
+				}
+			}
 			if err != nil {
 				tracePageUnknownWaitFault(run, target, f, m, err)
 				tracePageUnknownReject(run, f, m, target, err)
@@ -3883,7 +3964,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 					run.lastArrived = f.ArrivedAt
 					after = f.ArrivedAt
 				}
-				runLen, lastSet = 0, false
+				runLen, lastSet, earlyFrames, fadeFrames = 0, false, 0, 0
 				out.settledNotDifferent = false
 				continue
 			}
@@ -3900,7 +3981,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 					run.lastArrived = f.ArrivedAt
 					after = f.ArrivedAt
 				}
-				runLen, lastSet = 0, false
+				runLen, lastSet, earlyFrames, fadeFrames = 0, false, 0, 0
 				out.settledNotDifferent = false
 				continue
 			}
@@ -3968,7 +4049,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			}
 		}
 		if !usable {
-			runLen, lastSet = 0, false
+			runLen, lastSet, earlyFrames, fadeFrames = 0, false, 0, 0
 			out.settledNotDifferent = false
 		} else if out.sawWeakSelection && f.Reused {
 			// A reused frame repeats the preceding fresh observation. It may
@@ -3982,9 +4063,19 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			// the baseline; treating that frame as the transition would
 			// hide an identical neighbour and skip the reference round
 			// trip. Only the stable pane is compared with the baseline.
+			mPixels := candidate.matcher
+			baselineSameByFade := false
 			cmp := DetailSame
 			if !initial {
 				cmp = run.compareDetailBaseline(baseline, f, baselineDetail, m.Detail)
+				if baselineFadeDim && mPixels != nil && baselineDetail != nil && m.Detail != nil &&
+					baselineDetail.Position == m.Detail.Position && baselineDetail.Substats == m.Detail.Substats &&
+					mPixels.storageFadeLinesSame(baseline.Image, f.Image, m.Detail.Substats) {
+					baselineSameByFade = true
+					if cmp == DetailDifferent {
+						cmp = DetailSame
+					}
+				}
 				if cmp == DetailDifferent {
 					// Keep the any-frame evidence for the ineffective-click
 					// gate, which must not retry after a visible change.
@@ -3994,25 +4085,64 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			if sample != nil && sample.FreshByGate && (initial || cmp == DetailDifferent) {
 				sample.AttributableCandidate = true
 			}
-			mPixels := candidate.matcher
-			focusedFrame := focus != nil && fresh && mPixels != nil
+			// After a transient weak selection border, keep full-frame capture
+			// and uncached full-grid badge verification (focus==nil), but once
+			// strong selection recovers on fresh full frames allow the same
+			// focused/early/fadeLock stability windows instead of stalling on
+			// 40 ms pacing + 200 ms ordinary span.
+			weakFullRecovered := weakFullFocus && !out.weakSinceStrong && f.Coverage == nil && out.lastVerifiedFrame.ID != 0
+			focusedActive := focus != nil || weakFullRecovered
+			focusedFrame := focusedActive && fresh && mPixels != nil
 			quickFrame := focusedFrame && cmp == DetailDifferent && mPixels.storageDetailLinesReady(f.Image, m.Detail) &&
 				mPixels.CompareDetail(baseline, f) == DetailDifferent
-			lineChanged := focusedFrame && cmp != DetailDifferent && mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
+			lineChanged := focusedFrame && cmp != DetailDifferent && !baselineSameByFade &&
+				mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
 			samePane := lastSet && run.inv.matcher().CompareDetail(last, f) == DetailSame
-			if samePane && focus != nil {
-				samePane = mPixels != nil && mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) && lineChanged == lineStable
+			if samePane && focusedActive {
+				samePane = mPixels != nil &&
+					mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) &&
+					mPixels.storageTextWithin(runAnchor.Image, f.Image, mPixels.C.DetailSameMax) &&
+					lineChanged == lineStable
+			}
+			currentEarlyTol := earlyDetailTextTolerance(quickFrame, m.Detail)
+			windowEarlyTol := currentEarlyTol
+			if earlyFrames > 0 && earlyAnchorTol < windowEarlyTol {
+				windowEarlyTol = earlyAnchorTol
 			}
 			switch {
 			case !quickFrame && !lineChanged:
 				earlyFrames = 0
-			case !samePane || earlyFrames == 0 || !mPixels.storageTextWithin(last.Image, f.Image, 0.25):
-				earlyFrames, earlySince = 1, f.ArrivedAt
+			case !samePane || earlyFrames == 0 ||
+				!mPixels.storageTextWithin(last.Image, f.Image, windowEarlyTol) ||
+				!mPixels.storageTextWithin(earlyAnchor.Image, f.Image, windowEarlyTol):
+				earlyFrames, earlySince, earlyAnchor, earlyAnchorTol = 1, f.ArrivedAt, f, currentEarlyTol
 			default:
 				earlyFrames++
 			}
+			fadeCfg := activeStorageFocusTiming
+			var namePeak uint8
+			if fadeCfg.fadeLockEnabled && focusedFrame && m.Detail != nil {
+				if name := mPixels.detailLine(LineName); !name.Empty() {
+					namePeak = regionMaxLuma(f.Image, name)
+				}
+			}
+			fadeCandidate := fadeCfg.fadeLockEnabled && focusedFrame && cmp == DetailDifferent &&
+				mPixels.CompareDetail(baseline, f) == DetailDifferent &&
+				m.Detail != nil && (m.Detail.Substats == 3 || m.Detail.Substats == 4) &&
+				namePeak >= fadeCfg.fadeTrackMinLuma
+			switch {
+			case !fadeCandidate:
+				fadeFrames = 0
+			case fadeFrames == 0 || m.Detail.Substats != fadeSubstats ||
+				!mPixels.storageFadeLinesStable(fadePrev.Image, f.Image, m.Detail.Substats, fadeCfg.fadeMinNCC, fadeCfg.fadeMaxRMSE) ||
+				!mPixels.storageFadeLinesStable(fadeAnchor.Image, f.Image, m.Detail.Substats, fadeCfg.fadeMinNCC, fadeCfg.fadeMaxRMSE):
+				fadeFrames, fadeSince, fadeAnchor, fadePrev, fadeSubstats = 1, f.ArrivedAt, f, f, m.Detail.Substats
+			default:
+				fadeFrames++
+				fadePrev = f
+			}
 			if !lastSet {
-				runLen, runStart, last, lastSet = 1, time.Now(), f, true
+				runLen, runStart, last, runAnchor, lastSet = 1, time.Now(), f, f, true
 				quickStable = quickFrame
 				out.settledNotDifferent = false
 			} else if samePane {
@@ -4022,7 +4152,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			} else {
 				// Another change or an undecidable comparison: restart the
 				// stable run at this frame.
-				runLen, runStart, last = 1, time.Now(), f
+				runLen, runStart, last, runAnchor = 1, time.Now(), f, f
 				quickStable = quickFrame
 				out.settledNotDifferent = false
 			}
@@ -4035,23 +4165,58 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			floorReached := !now.Before(confirmAfter)
 			ordinaryStable := runLen >= need && now.Sub(runStart) >= acceptSpan && (!quickStable && !lineStable || floorReached)
 			earlyStable := earlyFrames >= need && f.ArrivedAt.Sub(earlySince) >= earlyDetailSpan && floorReached
-			if ordinaryStable || earlyStable {
+			fadeStable := fadeCfg.fadeLockEnabled && quickFrame &&
+				fadeFrames >= need && f.ArrivedAt.Sub(fadeSince) >= fadeCfg.fadeLockSpan &&
+				floorReached && namePeak >= fadeCfg.fadeAcceptMinLuma &&
+				(m.Detail.Substats != 3 || mPixels.storageFadeSubstat3Safe(f.Image, namePeak)) &&
+				storageFadeAuxiliaryReady(preFocusList, target, m)
+			if ordinaryStable || earlyStable || fadeStable {
 				switch {
 				case initial || cmp == DetailDifferent || lineStable:
 					if out.sawTargetBadgeTransient {
 						log.Printf("youkai: collect: target badge recheck settled viewport=%d target=%d frame=%d", run.viewport, target, f.ID)
 					}
+					acceptPath := "ordinary"
+					anchorFrame := runAnchor
+					if ordinaryStable && acceptSpan < span {
+						out.focusedStableSpan = acceptSpan
+						acceptPath = "focused"
+						run.focusAcceptFocused++
+					} else if ordinaryStable {
+						run.focusAcceptOrdinary++
+					} else if earlyStable {
+						out.focusedStableSpan = earlyDetailSpan
+						acceptPath = "early"
+						anchorFrame = earlyAnchor
+						run.focusAcceptEarly++
+					} else if fadeStable {
+						out.focusedStableSpan = fadeCfg.fadeLockSpan
+						acceptPath = "fade"
+						anchorFrame = fadeAnchor
+						run.focusAcceptFade++
+						if namePeak >= 160 && namePeak < 248 {
+							gain := 255.0 / float64(namePeak)
+							if gain > 1.6 {
+								gain = 1.6
+							}
+							out.fadeGain = gain
+						}
+					}
+					anchorMAD := 0.0
+					if acceptPath != "fade" && mPixels != nil && anchorFrame.Image != nil && f.Image != nil {
+						anchorMAD = mPixels.storageMaxLineMAD(anchorFrame.Image, f.Image)
+						if anchorMAD > run.focusMaxAnchorMAD {
+							run.focusMaxAnchorMAD = anchorMAD
+						}
+					}
 					if sample != nil {
 						sample.StableAccepted = true
+						sample.AcceptPath = acceptPath
+						sample.AcceptAnchorMaxMAD = anchorMAD
 						sample.DecisionNS = time.Since(run.abTiming.started).Nanoseconds()
 					}
 					out.class = awaitStable
 					out.stable = true
-					if ordinaryStable && acceptSpan < span {
-						out.focusedStableSpan = acceptSpan
-					} else if !ordinaryStable {
-						out.focusedStableSpan = earlyDetailSpan
-					}
 					return out, nil
 				case cmp == DetailSame || cmp == DetailUndecided:
 					// The settled pane is not proven different from the
@@ -4292,14 +4457,42 @@ func (run *inventoryRun) scroll(ctx context.Context) (err error) {
 // currentList takes the current list frame — the latest content, fresh or
 // idle-reused — and requires a usable warehouse verdict on it.
 func (run *inventoryRun) currentList(ctx context.Context) (platform.Frame, error) {
-	f, err := run.view.Frame(ctx, platform.FrameRequest{After: run.lastArrived})
+	readFrame := run.view.Frame
+	matchFrame := run.matchFrame
+	if run.inv.storagePage() && run.inv.fastStorageScroll {
+		if matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher); ok {
+			region := matcher.scrollEvidenceRegion
+			if capture, ok := run.view.(platform.RegionFramer); ok &&
+				matcher.valid && !region.Empty() && region.In(run.lastFrame.Content) {
+				fast := *matcher.PixelMatcher
+				fast.fastCardBadges = true
+				readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+					return capture.FrameRegion(ctx, req, region)
+				}
+				matchFrame = func(f platform.Frame) (PageMatch, error) {
+					sample := run.storageABFrame(f, "pre_scroll")
+					var started time.Time
+					if sample != nil {
+						started = time.Now()
+					}
+					m := fast.Match(f)
+					if sample != nil {
+						sample.PublicNS = time.Since(started).Nanoseconds()
+						sample.Page = m.Page
+					}
+					return run.checkMatchedFrame(f, m)
+				}
+			}
+		}
+	}
+	f, err := readFrame(ctx, platform.FrameRequest{After: run.lastArrived})
 	if err != nil {
 		return platform.Frame{}, wrapObservationErr(err)
 	}
 	if f.Geometry != run.geo {
 		return platform.Frame{}, run.geometryChanged(f)
 	}
-	m, err := run.matchFrame(f)
+	m, err := matchFrame(f)
 	if err != nil {
 		return platform.Frame{}, err
 	}
@@ -4547,7 +4740,15 @@ func (run *inventoryRun) awaitScrollAction(ctx context.Context, before platform.
 	return run.awaitScrollFrames(ctx, before, confirmEnd, false)
 }
 
+func (run *inventoryRun) awaitTopConfirmScroll(ctx context.Context, before platform.Frame) (scrollOutcome, error) {
+	return run.awaitScrollFramesWithTop(ctx, before, false, true, run.inv.fastStorageScroll)
+}
+
 func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.Frame, confirmEnd, reusePages bool) (scrollOutcome, error) {
+	return run.awaitScrollFramesWithTop(ctx, before, confirmEnd, false, reusePages)
+}
+
+func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before platform.Frame, confirmEnd, confirmTop, reusePages bool) (scrollOutcome, error) {
 	timing := run.inv.scrollTiming()
 	waitStart := run.inv.scrollNow()
 	deadline := waitStart.Add(run.inv.scrollBudget())
@@ -4633,6 +4834,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 	readFrame := run.view.Frame
 	var pages *scrollPageCache
 	fastScroll := false
+	var lastScrollSample *storageABFrameTiming
 	if matcher, ok := run.inv.matcher().(*ScrollEvidenceMatcher); reusePages && storageAction && !confirmEnd && ok {
 		pages = &scrollPageCache{matcher: matcher.PixelMatcher}
 		region := matcher.scrollEvidenceRegion
@@ -4652,6 +4854,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 		matchFrame = func(f platform.Frame) (PageMatch, error) {
 			var started time.Time
 			sample := run.storageABFrame(f, run.storageABStage())
+			lastScrollSample = sample
 			if sample != nil {
 				started = time.Now()
 			}
@@ -4684,6 +4887,56 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			actionBeforeMatch.List.Bottom && actionBeforeMatch.List.Selected >= 0 && actionBeforeMatch.Filter != nil {
 			rebound = bottomReboundProof{matcher: matcher, before: before, list: actionBeforeMatch.List, started: waitStart, filter: actionBeforeMatch.Filter.State}
 		}
+	}
+	var (
+		topShortArmed     bool
+		topBeforeStart    int
+		topBeforeEnd      int
+		topBeforeHasEdges bool
+		topStillFresh     int
+		topStillSince     time.Time
+	)
+	if confirmTop && storageAction && run.inv.fastStorageScroll &&
+		run.listVerdict(actionBeforeMatch) && actionBeforeMatch.List != nil && actionBeforeMatch.List.Top &&
+		actionBeforeMatch.Filter != nil && actionBeforeMatch.Filter.State == FilterActive {
+		if r, ok := run.inv.matcher().(thumbEdgesReporter); ok {
+			if bs, be, bok := r.ThumbEdges(before); bok {
+				topShortArmed, topBeforeStart, topBeforeEnd, topBeforeHasEdges = true, bs, be, true
+			}
+		} else if bs, bok := run.thumbStart(before); bok {
+			topShortArmed, topBeforeStart = true, bs
+		}
+	}
+	topThumbStill := func(f platform.Frame) bool {
+		if !topShortArmed {
+			return false
+		}
+		if topBeforeHasEdges {
+			if r, ok := run.inv.matcher().(thumbEdgesReporter); ok {
+				as, ae, aok := r.ThumbEdges(f)
+				return aok && absInt(as-topBeforeStart) <= 2 && absInt(ae-topBeforeEnd) <= 2
+			}
+			return false
+		}
+		as, aok := run.thumbStart(f)
+		return aok && absInt(as-topBeforeStart) <= 2
+	}
+	topBadgesMatchBefore := func(list *ListEvidence) bool {
+		if list == nil || actionBeforeMatch.List == nil ||
+			!slices.Equal(actionBeforeMatch.List.Occupied, list.Occupied) ||
+			len(actionBeforeMatch.List.Positions) != len(list.Positions) {
+			return false
+		}
+		for i, occupied := range list.Occupied {
+			if !occupied {
+				continue
+			}
+			if !list.Positions[i].known() || !actionBeforeMatch.List.Positions[i].known() ||
+				list.Positions[i].Position != actionBeforeMatch.List.Positions[i].Position {
+				return false
+			}
+		}
+		return true
 	}
 	anchorColumn := -1
 	anchorSlot := -1
@@ -5002,6 +5255,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			out.after, out.afterMatch = f, m
 			verdict, stillOnly = waitVerdictUndecided, false
 			settleStreak = 0
+			topStillFresh, topStillSince = 0, time.Time{}
 			if f.Reused {
 				if err := sleepCtx(ctx, run.inv.recheckEvery()); err != nil {
 					return scrollOutcome{}, err
@@ -5082,6 +5336,7 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			// deadline, but the last observation proves nothing.
 			verdict, stillOnly = waitVerdictUndecided, false
 			settleStreak = 0
+			topStillFresh, topStillSince = 0, time.Time{}
 			continue
 		}
 		if haveCandidate {
@@ -5145,7 +5400,13 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 				}
 				out.settleMatch = candidateRel
 				settleStreak++
+				if lastScrollSample != nil {
+					lastScrollSample.ScrollState = "candidate_still"
+				}
 				if scrollSettled(settleStreak, timing.SettleObservations, fastScroll, candidate.ArrivedAt, f.ArrivedAt) {
+					if lastScrollSample != nil {
+						lastScrollSample.ScrollState = "settled"
+					}
 					return settle(f)
 				}
 				continue
@@ -5210,6 +5471,38 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			}
 			continue
 		}
+		checkShortTop := func() (scrollOutcome, bool, error) {
+			if !topShortArmed || actionConflict || haveCandidate || verdict != waitVerdictStationary ||
+				m.List == nil || !m.List.Top || !topThumbStill(f) || !topBadgesMatchBefore(m.List) {
+				topStillFresh, topStillSince = 0, time.Time{}
+				return scrollOutcome{}, false, nil
+			}
+			stillProven := sameFrameContent(before, f)
+			if !stillProven {
+				stillProven, _ = run.stillnessProven(before, f, direct)
+			}
+			if !stillProven {
+				topStillFresh, topStillSince = 0, time.Time{}
+				return scrollOutcome{}, false, nil
+			}
+			if topStillFresh == 0 {
+				topStillSince = f.ArrivedAt
+			}
+			topStillFresh++
+			elapsed := run.inv.scrollNow().Sub(waitStart)
+			if elapsed < 1200*time.Millisecond {
+				return scrollOutcome{}, false, nil
+			}
+			settled := (stillOnly && topStillFresh >= 3) ||
+				(!stillOnly && topStillFresh >= 5 && !topStillSince.IsZero() && f.ArrivedAt.Sub(topStillSince) >= 500*time.Millisecond)
+			if !settled {
+				return scrollOutcome{}, false, nil
+			}
+			log.Printf("youkai: collect: boundary short top wait_ms=%d still_only=%t fresh_settled=%d",
+				elapsed.Milliseconds(), stillOnly, topStillFresh)
+			res, err := finish()
+			return res, true, err
+		}
 		if sameFrameContent(before, f) {
 			// The same immutable frame content as the pre-drag frame is
 			// proof the list did not move; Stationary is still a deadline
@@ -5217,6 +5510,9 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			out.match = ScrollMatch{Stationary: true, Evidence: fmt.Sprintf(
 				"frames %d → %d: the same immutable frame content — the list did not move", before.ID, f.ID)}
 			verdict = waitVerdictStationary
+			if res, done, err := checkShortTop(); done {
+				return res, err
+			}
 			continue
 		}
 		sm := direct
@@ -5245,6 +5541,9 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			verdict = waitVerdictDisplaced
 			stillOnly = false
 			settleStreak = 0
+			if lastScrollSample != nil {
+				lastScrollSample.ScrollState = fmt.Sprintf("candidate_%+d", sm.Rows)
+			}
 		case sm.Lost:
 			verdict, stillOnly = waitVerdictLost, false
 		case sm.Stationary:
@@ -5262,6 +5561,9 @@ func (run *inventoryRun) awaitScrollFrames(ctx context.Context, before platform.
 			// Undecided — including a matcher that set no verdict at all:
 			// it proves neither movement nor stillness.
 			verdict, stillOnly = waitVerdictUndecided, false
+		}
+		if res, done, err := checkShortTop(); done {
+			return res, err
 		}
 		if run.inv.fastStorageScroll && confirmEnd && !actionConflict && !haveCandidate &&
 			verdict == waitVerdictStationary && rebound.verified() && rebound.freshStill >= 3 && completeBadges(m.List) {
@@ -5426,6 +5728,7 @@ type detailOutcome struct {
 	lastSelected              int
 	stable                    bool
 	focusedStableSpan         time.Duration
+	fadeGain                  float64
 	sawBadgeTransient         bool
 	sawTargetBadgeTransient   bool
 	badgeRecovered            bool

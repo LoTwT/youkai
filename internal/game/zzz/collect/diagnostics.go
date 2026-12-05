@@ -161,6 +161,54 @@ const diagnosticMatchNote = "comparisons are the MatchScroll results the wait pr
 // keeps the PNG volume at its historical bound while every successful
 // wait leaves its timing and verdict record for calibration. Every failure
 // here is logged and swallowed: diagnostics must never change the walk.
+func (run *inventoryRun) startDiagnostics() {
+	if run.inv == nil || run.inv.DiagnosticDir == "" || run.diagQueue != nil {
+		return
+	}
+	q := make(chan func(), 16)
+	done := make(chan struct{})
+	run.diagQueue = q
+	run.diagDone = done
+	go func() {
+		defer close(done)
+		for job := range q {
+			job()
+		}
+	}()
+}
+
+func (run *inventoryRun) closeDiagnostics() {
+	if run.diagQueue == nil {
+		return
+	}
+	close(run.diagQueue)
+	<-run.diagDone
+	run.diagQueue = nil
+	run.diagDone = nil
+}
+
+// runDiagnosticIO serializes all filesystem writes and prunes under
+// DiagnosticDir on the single background worker when Collect started one.
+// Async callers (okDump) return immediately; sync callers (failure dumps and
+// page-unknown traces) wait behind at most the bounded queue (16 ok dumps) so
+// they complete before returning without racing pruneDiagnostics.
+func (run *inventoryRun) runDiagnosticIO(sync bool, fn func()) {
+	if run == nil || run.diagQueue == nil {
+		fn()
+		return
+	}
+	if !sync {
+		run.diagQueue <- fn
+		return
+	}
+	done := make(chan struct{})
+	run.diagQueue <- func() {
+		defer close(done)
+		fn()
+	}
+	<-done
+}
+
 func (run *inventoryRun) dumpScrollTrace(kind string, attempt int, wait scrollOutcome, before, after platform.Frame, trace *scrollTrace, candidate platform.Frame, hasCandidate bool, keyFramesOnly bool) {
 	dir := run.inv.DiagnosticDir
 	if dir == "" {
@@ -193,10 +241,20 @@ func (run *inventoryRun) dumpScrollTrace(kind string, attempt int, wait scrollOu
 	trace.ensure(after)
 
 	stamp := diagnosticNow().Format("20060102-150405.000")
-	name := fmt.Sprintf("%s-pos%d-vp%d-%s", strings.ReplaceAll(stamp, ".", ""), run.position, run.viewport, nameKind)
+	position := run.position
+	viewport := run.viewport
+	settleNeeded := run.inv.scrollTiming().SettleObservations
+	name := fmt.Sprintf("%s-pos%d-vp%d-%s", strings.ReplaceAll(stamp, ".", ""), position, viewport, nameKind)
 	if attempt > 0 {
 		name = fmt.Sprintf("%s-attempt%d", name, attempt)
 	}
+	write := func() {
+		writeScrollTraceDump(dir, name, kind, position, viewport, attempt, wait, before, after, trace, candidate, hasCandidate, okDump, withImages, settleNeeded)
+	}
+	run.runDiagnosticIO(!okDump, write)
+}
+
+func writeScrollTraceDump(dir, name, kind string, position, viewport, attempt int, wait scrollOutcome, before, after platform.Frame, trace *scrollTrace, candidate platform.Frame, hasCandidate, okDump, withImages bool, settleNeeded int) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Printf("youkai: collect: diagnostics: create %s: %v", dir, err)
 		return
@@ -209,8 +267,8 @@ func (run *inventoryRun) dumpScrollTrace(kind string, attempt int, wait scrollOu
 
 	manifest := diagnosticManifest{
 		Kind:           kind,
-		Position:       run.position,
-		Viewport:       run.viewport,
+		Position:       position,
+		Viewport:       viewport,
 		Attempt:        attempt,
 		BeforeFrame:    before.ID,
 		AfterFrame:     after.ID,
@@ -234,7 +292,7 @@ func (run *inventoryRun) dumpScrollTrace(kind string, attempt int, wait scrollOu
 	}
 	if wait.settled {
 		manifest.SettledFrame = wait.settleFrameID
-		manifest.SettleNeeded = run.inv.scrollTiming().SettleObservations
+		manifest.SettleNeeded = settleNeeded
 	}
 	written := 0
 	keyFrames := map[uint64]bool{}

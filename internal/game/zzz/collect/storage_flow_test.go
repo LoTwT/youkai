@@ -609,11 +609,11 @@ func checkStorageActions(t *testing.T, game *storageFlowGame, ops []platform.Inp
 		t.Fatalf("up wheels = %d, want 0", up)
 	}
 	if len(downs) != wantAdvances+wantBottom {
-		t.Fatalf("down wheels = %v, want %d advances (-3) and %d bottom (-1)", downs, wantAdvances, wantBottom)
+		t.Fatalf("down wheels = %v, want %d advances (-2) and %d bottom (-1)", downs, wantAdvances, wantBottom)
 	}
 	for i := 0; i < wantAdvances; i++ {
-		if downs[i] != -3 {
-			t.Fatalf("advance wheel %d = %d detents, want -3", i+1, downs[i])
+		if downs[i] != -2 {
+			t.Fatalf("advance wheel %d = %d detents, want -2", i+1, downs[i])
 		}
 	}
 	for i := 0; i < wantBottom; i++ {

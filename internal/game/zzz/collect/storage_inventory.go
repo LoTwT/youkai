@@ -9,11 +9,15 @@ import (
 	"github.com/LoTwT/youkai/internal/scan"
 )
 
-// storageWheelStep is the normal advance input for the three-row candidate:
-// three wheel detents. The matcher still verifies the actual 1/2/3-row
-// displacement from overlap, selection and thumb evidence; the detent count
-// is an input hypothesis, not evidence.
-const storageWheelStep = -3
+// storageWheelStep is the normal advance input for drive storage: two wheel
+// detents. Advancing two rows lifts the previously deferred bottom row
+// (row 3) into row 1 (a middle row) while placing already-visited row 2 into
+// row 0, so neither top-row (!Top) nor bottom-row (!Bottom) cards are ever
+// clicked mid-list where the game's ScrollRect auto-scrolls the viewport.
+// The matcher still verifies the actual 1/2/3-row displacement from overlap,
+// selection and thumb evidence; the detent count is an input hypothesis, not
+// evidence.
+const storageWheelStep = -2
 
 // storageBottomStep is the independent end recheck. It stays one detent so
 // the last full three-row advance gets the same small final probe as v8.
@@ -144,6 +148,10 @@ func (run *inventoryRun) runStorage(ctx context.Context) (err error) {
 		run.storageComplete = true
 		run.storageBottomVerified = true
 	}
+	if run.focusAcceptEarly+run.focusAcceptFade+run.focusAcceptFocused+run.focusAcceptOrdinary > 0 {
+		log.Printf("youkai: collect: drive storage detail focus summary: early=%d fade=%d focused=%d ordinary=%d max_anchor_mad=%.3f click_hold_fallback=%t",
+			run.focusAcceptEarly, run.focusAcceptFade, run.focusAcceptFocused, run.focusAcceptOrdinary, run.focusMaxAnchorMAD, run.clickHoldFallback)
+	}
 	if a := run.abTiming; a != nil {
 		a.stage = "collector_finish"
 	}
@@ -220,7 +228,7 @@ func (run *inventoryRun) collectStorageList(ctx context.Context) error {
 				"collect: drive storage: the list no longer shows the calibrated 9x4 page: %s",
 				run.listMatch.Evidence))
 		}
-		i := run.nextSlot()
+		i := run.nextStorageSlot()
 		if i < 0 {
 			if run.listMatch.List.Bottom {
 				// Every bottom handoff still gets the independent one-detent
@@ -270,6 +278,30 @@ func (run *inventoryRun) collectStorageList(ctx context.Context) error {
 			return positionIncomplete("detail", err)
 		}
 	}
+}
+
+// nextStorageSlot returns the next unresolved slot in reading order.
+// While the drive-storage list is not yet at the bottom, the bottom row
+// (slots len-Columns..len-1) is deferred until a scroll lifts it into the
+// upper rows, because clicking a bottom-row card can trigger the game's own
+// auto-scroll and shift the viewport underneath detail recovery. Because
+// every verified scroll advances at most Rows-1 rows, the deferred bottom
+// row always remains visible after the scroll and is visited there; once
+// List.Bottom is true, the list cannot scroll further and the bottom row is
+// visited in place.
+func (run *inventoryRun) nextStorageSlot() int {
+	cells := run.ledger.visible()
+	limit := len(cells)
+	if run.listMatch.List != nil && !run.listMatch.List.Bottom &&
+		run.inv.Layout.Rows > 1 && run.inv.Layout.Columns > 0 && limit > run.inv.Layout.Columns {
+		limit -= run.inv.Layout.Columns
+	}
+	for i := 0; i < limit; i++ {
+		if cells[i].State == slotUnresolved {
+			return i
+		}
+	}
+	return -1
 }
 
 func (run *inventoryRun) topFlingBound() int {

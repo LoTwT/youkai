@@ -24,6 +24,7 @@ type desktopDuplication struct {
 	mu      sync.Mutex
 	state   *C.youkaidxgi
 	monitor PixelRect
+	nextBuf []byte
 	closed  bool
 }
 
@@ -78,7 +79,11 @@ func (d *desktopDuplication) CaptureRegions(ctx context.Context, geo ClientGeome
 		fence = C.youi_dxgi_fence(C.int64_t(time.Since(after).Nanoseconds()))
 	}
 	width, height := bounds.Dx(), bounds.Dy()
-	pixels := make([]byte, width*height*4)
+	needBytes := width * height * 4
+	if len(d.nextBuf) != needBytes {
+		d.nextBuf = make([]byte, needBytes)
+	}
+	pixels := d.nextBuf
 	deadline := time.Now().Add(46 * time.Millisecond)
 	for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
 		if err := ctx.Err(); err != nil {
@@ -90,6 +95,9 @@ func (d *desktopDuplication) CaptureRegions(ctx context.Context, geo ClientGeome
 			&tiles[0], C.UINT(len(tiles)), (*C.uint8_t)(unsafe.Pointer(&pixels[0])))
 		switch hr {
 		case C.S_OK:
+			// Hand ownership of pixels off immediately so a post-read cancel
+			// never retains a partially-tiled buffer for the next capture.
+			d.nextBuf = nil
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
@@ -119,6 +127,7 @@ func (d *desktopDuplication) release() {
 		C.youi_dxgi_close(d.state)
 		d.state = nil
 	}
+	d.nextBuf = nil
 }
 
 func (d *desktopDuplication) Close() error {

@@ -237,6 +237,7 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 	const target, previous = 27, 26
 	for _, tc := range []struct {
 		name                    string
+		targetPos               int
 		badge                   PositionVerdict
 		otherUnreadable         []int
 		otherVerdicts           map[int]PositionVerdict
@@ -246,6 +247,7 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 		wantDiagnostic          string
 	}{
 		{name: "old detail before selection"},
+		{name: "old detail before selection on slot 3", targetPos: 3},
 		{name: "unreadable detail at target"},
 		{name: "moved on dropout", moved: 2, wantFault: true},
 		{name: "moved during pre-selection wait", moved: 3, wantFault: true},
@@ -266,11 +268,15 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 			wantDiagnostic: "non-target cell 11 says slot 2 while the ledger says 6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			wantPos := tc.targetPos
+			if wantPos == 0 {
+				wantPos = 1
+			}
 			l, occupied, positions, strong := weakSelectionFixture(target)
-			positions[target], positions[previous] = 1, 1
-			strong.List.Positions[target] = PositionVerdict{Position: 1}
-			strong.List.Positions[previous] = PositionVerdict{Position: 1}
-			strong.Detail.Position = PositionVerdict{Position: 1}
+			positions[target], positions[previous] = wantPos, wantPos
+			strong.List.Positions[target] = PositionVerdict{Position: wantPos}
+			strong.List.Positions[previous] = PositionVerdict{Position: wantPos}
+			strong.Detail.Position = PositionVerdict{Position: wantPos}
 			preClick := strong
 			preList := *strong.List
 			preList.Selected = previous
@@ -344,7 +350,7 @@ func TestStorageTargetBadgeEarlyDropout(t *testing.T) {
 			}
 			if out.class != awaitStable || out.frame.ID != 5 || out.frame.Reused ||
 				!slices.Equal(out.match.List.Positions, strong.List.Positions) || out.match.List.Selected != target ||
-				out.match.Detail.Position != (PositionVerdict{Position: 1}) {
+				out.match.Detail.Position != (PositionVerdict{Position: wantPos}) {
 				t.Fatalf("want fresh stable target on frame 5, got class=%v frame=%d", out.class, out.frame.ID)
 			}
 		})

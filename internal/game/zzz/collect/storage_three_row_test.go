@@ -39,7 +39,7 @@ func TestStorageThreeRowFullStepThenOneDetentBottom(t *testing.T) {
 	if observations != 63 {
 		t.Fatalf("admitted %d cards, want 63", observations)
 	}
-	checkStorageActions(t, game, game.opsSnapshot(), 62, 1, 1)
+	checkStorageActions(t, game, game.opsSnapshot(), 62, 2, 1)
 	if len(scope.Positions) != 6 {
 		t.Fatalf("positions = %d, want 6", len(scope.Positions))
 	}
@@ -158,5 +158,47 @@ func TestStorageThreeRowShortStepLostRecheckDoesNotComplete(t *testing.T) {
 		if pos.Complete || pos.Stage != "bottom" {
 			t.Fatalf("position %d = %+v, want incomplete bottom after lost recheck", pos.Position, pos)
 		}
+	}
+}
+
+func TestStorageDefersBottomRowUntilBottom(t *testing.T) {
+	game := storageThreeRowGame(7, 7*9)
+	observations, _ := runStorageThreeRowFlow(t, game)
+	if observations != 63 {
+		t.Fatalf("admitted %d cards, want 63", observations)
+	}
+	downScrolls := 0
+	topClicksAfterScroll := 0
+	bottomClicksBeforeBottom := 0
+	bottomClicksAtBottom := 0
+	for _, op := range game.opsSnapshot()[6:] {
+		if op.Kind == platform.InputScroll && op.WheelSteps < 0 {
+			downScrolls++
+			continue
+		}
+		if op.Kind != platform.InputClick {
+			continue
+		}
+		slot := game.slotAt(op.At)
+		if downScrolls > 0 && slot < 9 {
+			topClicksAfterScroll++
+		}
+		if slot >= 27 {
+			// With 7 rows (maxTop=3) and 2-row advances, bottom is reached after 2 down scrolls.
+			if downScrolls < 2 {
+				bottomClicksBeforeBottom++
+			} else {
+				bottomClicksAtBottom++
+			}
+		}
+	}
+	if topClicksAfterScroll != 0 {
+		t.Fatalf("clicked %d top-row slot(s) after leaving top; want 0 to avoid game auto-scroll up", topClicksAfterScroll)
+	}
+	if bottomClicksBeforeBottom != 0 {
+		t.Fatalf("clicked %d bottom-row slot(s) before reaching bottom; want 0 to avoid game auto-scroll down", bottomClicksBeforeBottom)
+	}
+	if bottomClicksAtBottom != 9 {
+		t.Fatalf("clicked %d bottom-row slot(s) at bottom, want 9", bottomClicksAtBottom)
 	}
 }

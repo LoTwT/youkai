@@ -132,7 +132,7 @@ func (s *Store) usageLocked(recordID string) (RecordUsage, error) {
 		// The evidence directory is a link: never follow it to measure
 		// or reclaim anything outside the record.
 	case lerr == nil:
-		evidence, files, err = s.dirFootprint(evidenceDir)
+		evidence, files, err = s.evidenceFootprint(evidenceDir)
 		if err != nil {
 			return RecordUsage{}, err
 		}
@@ -178,6 +178,48 @@ func (s *Store) dirFootprint(dir string) (bytes int64, files int, err error) {
 		}
 		bytes += info.Size()
 		files++
+	}
+	return bytes, files, nil
+}
+
+// evidenceFootprint measures the evidence directory like dirFootprint, while
+// counting each append-only *.pack container by the number of screenshots it
+// holds rather than as a single file.
+func (s *Store) evidenceFootprint(dir string) (bytes int64, files int, err error) {
+	entries, err := s.fs.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	for _, e := range entries {
+		if e.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return 0, 0, err
+		}
+		path := filepath.Join(dir, e.Name())
+		if info.IsDir() {
+			subBytes, subFiles, err := s.dirFootprint(path)
+			if err != nil {
+				return 0, 0, err
+			}
+			bytes += subBytes
+			files += subFiles
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		bytes += info.Size()
+		if validPackName(e.Name()) {
+			files += s.countPackEntries(path, info.Size())
+		} else {
+			files++
+		}
 	}
 	return bytes, files, nil
 }
@@ -245,8 +287,8 @@ func (s *Store) deleteEvidenceLocked(recordID string) (EvidenceRemoval, error) {
 	if err != nil {
 		return removal, fmt.Errorf("record: delete screenshots of %q: %w", recordID, err)
 	}
-	removal.EvidenceFiles = len(plan.files)
 	for _, f := range plan.files {
+		removal.EvidenceFiles += f.items
 		removal.EvidenceBytes += f.size
 	}
 
@@ -282,6 +324,7 @@ func (s *Store) deleteEvidenceLocked(recordID string) (EvidenceRemoval, error) {
 	}
 
 	removed, removedBytes, leftovers, err := s.removePlannedEvidenceLocked(recordID, plan)
+	invalidatePackReaderCache(s.evidenceDir(recordID))
 	removal.RemovedFiles = removed
 	removal.RemovedBytes = removedBytes
 	removal.Leftovers = leftovers
@@ -292,6 +335,10 @@ func (s *Store) deleteEvidenceLocked(recordID string) (EvidenceRemoval, error) {
 	// checkpoint references none of them. Keeping the ids would make a
 	// later save try to sync files that no longer exist.
 	clear(state.pendingEvidence)
+	clear(state.pendingPacks)
+	clear(state.packedIDs)
+	state.packLoaded = false
+	state.packSize = 0
 	// The measured total is the bytes actually reclaimed; when files
 	// vanished between the load and the scan they are simply not
 	// counted.
@@ -388,8 +435,14 @@ func (s *Store) evidenceRemovalInvalidatesBackupLocked(recordID string, current 
 // checkpointEvidenceBreaksLocked reports whether the removal plan would
 // make any evidence path cited by cp unreadable. Callers hold mu.
 func (s *Store) checkpointEvidenceBreaksLocked(recordID string, cp *Checkpoint) (bool, error) {
+	checkedPaths := make(map[string]struct{}, 4)
 	for _, ev := range cp.Evidence {
-		breaks, err := s.evidenceRemovalBreaksPathLocked(recordID, ev.ID)
+		path := s.evidenceFilePath(recordID, ev)
+		if _, seen := checkedPaths[path]; seen {
+			continue
+		}
+		checkedPaths[path] = struct{}{}
+		breaks, err := s.evidenceRemovalBreaksFileLocked(recordID, path)
 		if err != nil {
 			return false, fmt.Errorf("evidence %q: %w", ev.ID, err)
 		}
@@ -412,7 +465,10 @@ func (s *Store) checkpointEvidenceBreaksLocked(recordID string, cp *Checkpoint) 
 // such as a hard link — survives. Identity comes from resolving the path,
 // never from trimming or case-folding its name. Callers hold mu.
 func (s *Store) evidenceRemovalBreaksPathLocked(recordID, evidenceID string) (bool, error) {
-	path := s.evidencePath(recordID, evidenceID)
+	return s.evidenceRemovalBreaksFileLocked(recordID, s.evidencePath(recordID, evidenceID))
+}
+
+func (s *Store) evidenceRemovalBreaksFileLocked(recordID, path string) (bool, error) {
 	info, err := s.fs.Lstat(path)
 	if err != nil {
 		// The checkpoint was verified moments ago; a missing or unreadable
@@ -469,8 +525,9 @@ func (s *Store) writeStrippedGenerationLocked(recordID string, state *recordStat
 
 // evidenceRemovalFile is one regular evidence file a cleanup will delete.
 type evidenceRemovalFile struct {
-	name string
-	size int64
+	name  string
+	size  int64
+	items int
 }
 
 // evidenceRemovalPlan is the snapshot of what one cleanup will actually
@@ -523,7 +580,11 @@ func (s *Store) planEvidenceRemovalLocked(recordID string) (evidenceRemovalPlan,
 			// belong to a backup that must stay recoverable.
 			return evidenceRemovalPlan{}, fmt.Errorf("stat evidence %q: %w", e.Name(), err)
 		}
-		plan.files = append(plan.files, evidenceRemovalFile{name: e.Name(), size: info.Size()})
+		items := 1
+		if validPackName(e.Name()) {
+			items = s.countPackEntries(filepath.Join(dir, e.Name()), info.Size())
+		}
+		plan.files = append(plan.files, evidenceRemovalFile{name: e.Name(), size: info.Size(), items: items})
 	}
 	return plan, nil
 }
@@ -555,7 +616,7 @@ func (s *Store) removePlannedEvidenceLocked(recordID string, plan evidenceRemova
 			leftovers = append(leftovers, strings.TrimSuffix(f.name, ".png"))
 			continue
 		}
-		removed++
+		removed += f.items
 		removedBytes += f.size
 	}
 	if len(errs) == 0 && !plan.unknown {
@@ -585,6 +646,7 @@ func (s *Store) DeleteRecord(recordID string) (RecordDeletion, error) {
 		return RecordDeletion{RecordID: recordID, Bytes: usage.TotalBytes}, fmt.Errorf("record: delete %q: %w", recordID, err)
 	}
 	delete(s.records, recordID)
+	invalidatePackReaderCache(dir)
 	// A footprint that could not be measured is reported as zero bytes,
 	// not as a failure: the directory is gone, so a retry would only
 	// report "not found". The measured total is an estimate refreshed by
@@ -628,6 +690,7 @@ func (s *Store) DeleteAllRecords() (RecordDeletionBatch, error) {
 			continue
 		}
 		delete(s.records, e.Name())
+		invalidatePackReaderCache(dir)
 		batch.Records++
 		batch.Bytes += usage.TotalBytes
 		batch.Deleted = append(batch.Deleted, RecordDeletion{RecordID: e.Name(), Bytes: usage.TotalBytes})

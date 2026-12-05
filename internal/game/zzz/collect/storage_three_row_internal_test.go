@@ -11,8 +11,8 @@ import (
 func TestStorageThreeRowWheelInputSeparation(t *testing.T) {
 	run := inventoryRun{inv: &Inventory{Layout: StorageLayout()}, geo: 1}
 	before := platform.Frame{ID: 7}
-	if got := run.scrollInputOp(before); got.Kind != platform.InputScroll || got.WheelSteps != -3 || got.At != StorageLayout().ScrollFrom {
-		t.Fatalf("normal storage advance = %+v, want a -3 wheel at ScrollFrom", got)
+	if got := run.scrollInputOp(before); got.Kind != platform.InputScroll || got.WheelSteps != -2 || got.At != StorageLayout().ScrollFrom {
+		t.Fatalf("normal storage advance = %+v, want a -2 wheel at ScrollFrom", got)
 	}
 	if got := run.bottomInputOp(before); got.Kind != platform.InputScroll || got.WheelSteps != -1 || got.At != StorageLayout().ScrollFrom {
 		t.Fatalf("storage bottom recheck = %+v, want a -1 wheel at ScrollFrom", got)

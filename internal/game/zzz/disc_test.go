@@ -238,8 +238,8 @@ func TestParseDetailSpacelessVariant(t *testing.T) {
 }
 
 func TestCatalog(t *testing.T) {
-	if len(sets) != 30 {
-		t.Fatalf("catalog has %d sets, want 30", len(sets))
+	if len(sets) != 32 {
+		t.Fatalf("catalog has %d sets, want 32", len(sets))
 	}
 	if len(agents) != 60 {
 		t.Fatalf("catalog has %d agents, want 60", len(agents))
@@ -305,6 +305,12 @@ func TestCatalog(t *testing.T) {
 	}
 	if s, _ := LookupSetByID(31000); s.Key != "woodpeckerElectro" || s.Name != "啄木鸟电音" {
 		t.Fatalf("31000 = %+v", s)
+	}
+	if s, _ := LookupSetByName("星之碑"); s.ID != 34300 || s.Key != "monumentOfTheStar" {
+		t.Fatalf("星之碑 = %+v", s)
+	}
+	if s, _ := LookupSetByName("赤翼夜曲"); s.ID != 34400 || s.Key != "bloodwingNocturne" {
+		t.Fatalf("赤翼夜曲 = %+v", s)
 	}
 	if a, _ := LookupAgentByName("耀嘉音"); a.ID != 1311 || a.Key != "astraYao" {
 		t.Fatalf("耀嘉音 = %+v", a)
