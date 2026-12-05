@@ -3710,6 +3710,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 	var targetBadgeAnchor platform.Frame
 	readFrame := run.view.Frame
 	var focus *storageBadgeAnchor
+	var preFocusList *ListEvidence
 	var confirmAfter time.Time
 	if capture, ok := run.view.(platform.SparseRegionFramer); run.inv.focusedStorageDetail && paced && ok {
 		m := storagePixelMatcher(run.inv.matcher())
@@ -3717,6 +3718,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			!m.storageEvidence.Empty() && m.storageEvidence.In(preClick.Content) && m.coversStorageDetail(preClick) {
 			focus = run.focusedStorageAnchor(m, preClick, target)
 			if focus != nil {
+				preFocusList = focus.list
 				readFrame = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
 					return capture.FrameRegions(ctx, req, m.storageTiles)
 				}
@@ -3768,11 +3770,12 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			readFrame = run.view.Frame
 			quickStable, lineStable, earlyFrames, fadeFrames = false, false, 0, 0
 		}
+		weakFullFocus := preFocusList != nil && out.sawWeakSelection && !out.sawBadgeTransient && targetBadgeAnchor.ID == 0
 		request := platform.FrameRequest{After: after}
 		if paced {
 			request = pacedStorageDetailRequest(after, previousFresh)
 		}
-		if focus != nil {
+		if focus != nil || weakFullFocus {
 			var stableSince time.Time
 			pollSpan, pollFrames := span, runLen
 			if lastSet {
@@ -4076,13 +4079,20 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			if sample != nil && sample.FreshByGate && (initial || cmp == DetailDifferent) {
 				sample.AttributableCandidate = true
 			}
-			focusedFrame := focus != nil && fresh && mPixels != nil
+			// After a transient weak selection border, keep full-frame capture
+			// and uncached full-grid badge verification (focus==nil), but once
+			// strong selection recovers on fresh full frames allow the same
+			// focused/early/fadeLock stability windows instead of stalling on
+			// 40 ms pacing + 200 ms ordinary span.
+			weakFullRecovered := weakFullFocus && !out.weakSinceStrong && f.Coverage == nil && out.lastVerifiedFrame.ID != 0
+			focusedActive := focus != nil || weakFullRecovered
+			focusedFrame := focusedActive && fresh && mPixels != nil
 			quickFrame := focusedFrame && cmp == DetailDifferent && mPixels.storageDetailLinesReady(f.Image, m.Detail) &&
 				mPixels.CompareDetail(baseline, f) == DetailDifferent
 			lineChanged := focusedFrame && cmp != DetailDifferent && !baselineSameByFade &&
 				mPixels.storageChangedLine(baseline, f, baselineDetail, m.Detail)
 			samePane := lastSet && run.inv.matcher().CompareDetail(last, f) == DetailSame
-			if samePane && focus != nil {
+			if samePane && focusedActive {
 				samePane = mPixels != nil &&
 					mPixels.storageTextWithin(last.Image, f.Image, mPixels.C.DetailSameMax) &&
 					mPixels.storageTextWithin(runAnchor.Image, f.Image, mPixels.C.DetailSameMax) &&
@@ -4153,7 +4163,7 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 				fadeFrames >= need && f.ArrivedAt.Sub(fadeSince) >= fadeCfg.fadeLockSpan &&
 				floorReached && namePeak >= fadeCfg.fadeAcceptMinLuma &&
 				(m.Detail.Substats != 3 || mPixels.storageFadeSubstat3Safe(f.Image, namePeak)) &&
-				storageFadeAuxiliaryReady(focus.list, target, m)
+				storageFadeAuxiliaryReady(preFocusList, target, m)
 			if ordinaryStable || earlyStable || fadeStable {
 				switch {
 				case initial || cmp == DetailDifferent || lineStable:
@@ -4166,6 +4176,8 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 						out.focusedStableSpan = acceptSpan
 						acceptPath = "focused"
 						run.focusAcceptFocused++
+					} else if ordinaryStable {
+						run.focusAcceptOrdinary++
 					} else if earlyStable {
 						out.focusedStableSpan = earlyDetailSpan
 						acceptPath = "early"
@@ -4183,8 +4195,6 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 							}
 							out.fadeGain = gain
 						}
-					} else {
-						run.focusAcceptOrdinary++
 					}
 					anchorMAD := 0.0
 					if acceptPath != "fade" && mPixels != nil && anchorFrame.Image != nil && f.Image != nil {

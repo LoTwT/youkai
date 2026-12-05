@@ -1071,3 +1071,58 @@ func TestReferenceSlotAvoidsAutoScrollEdgeRowsOnDriveStorage(t *testing.T) {
 		t.Fatalf("referenceSlot picked edge row slot %d (row %d) over safe interior row", ref, refRow)
 	}
 }
+
+func TestStorageWeakSelectionRecoversFastOnFullFrames(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := profile.InventoryWithConfig(storageconfig.WindowsSettings())
+	inv.ActionBudget, inv.StableFrames = 10*time.Second, 3
+	inv.DetailStableSpan = 2 * inv.ActionBudget
+	m := storagePixelMatcher(inv.Matcher)
+	const target = 9
+	start := time.Now()
+	makeFrame := func(id uint64, selected, borderHits int, badgePos int, peak uint8, variant int, delta time.Duration) platform.Frame {
+		f := storageReviewPixelFrame(m.L, id, 10, 300, 323)
+		f.ArrivedAt = start.Add(delta)
+		weakSelectionReviewBorder(m.L, f, selected, borderHits)
+		weakSelectionReviewDetail(m, f, badgePos)
+		drawPatternedDetailLines(f.Image, m, 4, peak, variant)
+		drawDimDetailBadge(f.Image, m, badgePos, peak)
+		draw.Draw(f.Image, m.L.TopManagement, image.NewUniform(color.RGBA{R: peak, G: peak, B: peak, A: 255}), image.Point{}, draw.Src)
+		return f
+	}
+	before := makeFrame(1, target-1, m.C.SelectionHitMin, 1, 255, 0, 0)
+	// Frame 2 establishes strong selection on target=9 (sparse call 1),
+	// frame 3 dips to a transient weak border (70 hits, sparse call 2),
+	// switching capture permanently to full frames (Coverage==nil).
+	// Full frames 4..6 recover strong selection and ramp 145->168->188 across
+	// 16ms, settling via fadeLock on full frame 6 without waiting for ordinary
+	// 200ms span.
+	frames := []platform.Frame{
+		makeFrame(2, target, m.C.SelectionHitMin, 3, 140, 1, 30*time.Millisecond),
+		makeFrame(3, target, 70, 3, 142, 1, 35*time.Millisecond),
+		makeFrame(4, target, m.C.SelectionHitMin, 3, 145, 1, 95*time.Millisecond),
+		makeFrame(5, target, m.C.SelectionHitMin, 3, 168, 1, 103*time.Millisecond),
+		makeFrame(6, target, m.C.SelectionHitMin, 3, 188, 1, 111*time.Millisecond),
+	}
+	view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
+		storageReviewFrames: &storageReviewFrames{frames: frames},
+	}}
+	pre := m.Match(before)
+	run := inventoryRun{
+		inv: inv, view: view, geo: before.Geometry, filterActive: true,
+		listMatch: pre, lastArrived: before.ArrivedAt, newestFrameID: before.ID,
+		rangeProof: positionRange{Verified: true},
+	}
+	run.ledger = run.newStorageLedger(pre, before.ID)
+	out, err := run.awaitDetailFramesWithPacing(t.Context(), before, pre.Detail, target, false, nil, true, before, true)
+	if err != nil || out.class != awaitStable || !out.stable {
+		t.Fatalf("weak recovery wait class=%v stable=%t err=%v", out.class, out.stable, err)
+	}
+	if !out.sawWeakSelection || view.sparseCalls != 2 || out.frame.ID != 6 || out.frame.Coverage != nil || run.focusAcceptFade != 1 {
+		t.Fatalf("weak recovery = {weak:%t sparse:%d frame:%d cov:%v fade:%d}, want weak=true sparse=2 frame=6 cov=nil fade=1",
+			out.sawWeakSelection, view.sparseCalls, out.frame.ID, out.frame.Coverage, run.focusAcceptFade)
+	}
+}
