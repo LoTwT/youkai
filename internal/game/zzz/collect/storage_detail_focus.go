@@ -53,9 +53,9 @@ var tunedStorageFocusTiming = storageFocusTiming{
 	earlyFullTextMax:   1.5,
 	fadeLockEnabled:    true,
 	fadeLockSpan:       12 * time.Millisecond,
-	fadeTrackMinLuma:   160,
-	fadeAcceptMinLuma:  215,
-	fadeSubstat3MinLum: 215,
+	fadeTrackMinLuma:   135,
+	fadeAcceptMinLuma:  180,
+	fadeSubstat3MinLum: 200,
 	fadeMinNCC:         0.985,
 	fadeMaxRMSE:        4.5,
 }
@@ -267,7 +267,14 @@ func storageFadeAuxiliaryReady(preList *ListEvidence, target int, m PageMatch) b
 				return false
 			}
 		default:
-			return false
+			// When the pre-click card avatar is unknown, brightening to full
+			// white can only raise luminance — it can never lower an Unknown
+			// or Present detail portrait into Absent. Only block fadeLock when
+			// a dim portrait currently reads AvatarAbsent and might rise back
+			// to AvatarUnknown at full brightness.
+			if m.Detail.Avatar == AvatarAbsent {
+				return false
+			}
 		}
 	}
 	return true

@@ -297,6 +297,9 @@ type Observation struct {
 	// preceded this admission in the same position, if any, and is empty
 	// once a capture has carried it.
 	ScrollEvidence string `json:"scrollEvidence,omitempty"`
+	// FadeGain is the inverse-alpha linear scale (>1.0) applied to detail
+	// line crops when drive-storage fadeLock admitted a mid-fade frame.
+	FadeGain float64 `json:"fadeGain,omitempty"`
 	// Lines are the detail pane's line regions actually present on this
 	// disc, in reading order: name, level, main, sub1..sub3 and, only for
 	// a four-substat disc, sub4.
@@ -3132,6 +3135,7 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 		ManagementEvidence: managementEvidence,
 		EquippedState:      equippedState,
 		EquippedEvidence:   equippedEvidence,
+		FadeGain:           out.fadeGain,
 		Lines:              run.inv.Layout.detailLines(out.match.Detail.Substats),
 		Context:            run.inv.Layout.contextLines(i),
 		VisitIndex:         run.visitIndex + 1,
@@ -4172,6 +4176,13 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 						acceptPath = "fade"
 						anchorFrame = fadeAnchor
 						run.focusAcceptFade++
+						if namePeak >= 160 && namePeak < 248 {
+							gain := 255.0 / float64(namePeak)
+							if gain > 1.6 {
+								gain = 1.6
+							}
+							out.fadeGain = gain
+						}
 					} else {
 						run.focusAcceptOrdinary++
 					}
@@ -5701,6 +5712,7 @@ type detailOutcome struct {
 	lastSelected              int
 	stable                    bool
 	focusedStableSpan         time.Duration
+	fadeGain                  float64
 	sawBadgeTransient         bool
 	sawTargetBadgeTransient   bool
 	badgeRecovered            bool

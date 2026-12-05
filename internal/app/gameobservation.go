@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	"math"
 
 	"github.com/LoTwT/youkai/internal/game/zzz/agentavatars"
 	"github.com/LoTwT/youkai/internal/game/zzz/collect"
@@ -119,6 +120,9 @@ func projectRegions(obs collect.Observation, regions []collect.LineRegion, kind 
 		}
 		crop := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 		draw.Draw(crop, crop.Bounds(), obs.Image, r.Min, draw.Src)
+		if kind == "line" && obs.FadeGain > 1.0 {
+			applyFadeGain(crop, obs.FadeGain)
+		}
 		crops = append(crops, LineCrop{
 			Role:   region.Role,
 			Source: fmt.Sprintf("frame %d rect %d,%d,%d,%d", obs.FrameID, r.Min.X, r.Min.Y, r.Max.X, r.Max.Y),
@@ -126,4 +130,30 @@ func projectRegions(obs collect.Observation, regions []collect.LineRegion, kind 
 		})
 	}
 	return crops, nil
+}
+
+// applyFadeGain inverts ZZZ's uniform CanvasGroup alpha fade-in on a copied
+// detail text crop so mid-fade captures match full-brightness contrast for OCR
+// without mutating the source frame or context crops.
+func applyFadeGain(img *image.RGBA, gain float64) {
+	if img == nil || gain <= 1.0 {
+		return
+	}
+	if gain > 1.6 {
+		gain = 1.6
+	}
+	var lut [256]uint8
+	for i := range 256 {
+		v := int(math.Round(float64(i) * gain))
+		if v > 255 {
+			v = 255
+		}
+		lut[i] = uint8(v)
+	}
+	pix := img.Pix
+	for i := 0; i < len(pix); i += 4 {
+		pix[i] = lut[pix[i]]
+		pix[i+1] = lut[pix[i+1]]
+		pix[i+2] = lut[pix[i+2]]
+	}
 }

@@ -564,3 +564,35 @@ func TestProjectDiscObservationGatesSlotCrossCheckToDriveStorage(t *testing.T) {
 		t.Fatalf("drive-storage projection position = %d, want 3", got.(Observation).Position)
 	}
 }
+
+func TestProjectDiscObservationAppliesFadeGainOnlyToLines(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.SetRGBA(0, 0, color.RGBA{R: 180, G: 150, B: 60, A: 255})
+	img.SetRGBA(2, 0, color.RGBA{R: 180, G: 150, B: 60, A: 255})
+	obs := collect.Observation{
+		Image:    img,
+		Content:  image.Rect(0, 0, 4, 4),
+		Position: 4,
+		Page:     collect.PageDriveStorage,
+		FadeGain: 255.0 / 180.0,
+		Lines:    []collect.LineRegion{{Role: collect.LineName, Rect: image.Rect(0, 0, 2, 2)}},
+		Context:  []collect.LineRegion{{Role: collect.LineDetailAvatar, Rect: image.Rect(2, 0, 4, 2)}},
+	}
+	projected, err := ProjectDiscObservation(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := projected.(Observation)
+	linePx := got.Lines[0].Image.(*image.RGBA).RGBAAt(0, 0)
+	if linePx.R != 255 || linePx.G != 213 || linePx.B != 85 || linePx.A != 255 {
+		t.Fatalf("line pixel after FadeGain = %+v, want {255 213 85 255}", linePx)
+	}
+	ctxPx := got.Context[0].Image.(*image.RGBA).RGBAAt(0, 0)
+	if ctxPx.R != 180 || ctxPx.G != 150 || ctxPx.B != 60 {
+		t.Fatalf("context pixel must stay untouched, got %+v", ctxPx)
+	}
+	srcPx := img.RGBAAt(0, 0)
+	if srcPx.R != 180 || srcPx.G != 150 || srcPx.B != 60 {
+		t.Fatalf("source frame must not be mutated in place, got %+v", srcPx)
+	}
+}
