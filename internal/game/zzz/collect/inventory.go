@@ -3771,11 +3771,17 @@ func (run *inventoryRun) awaitDetailFramesWithPacing(ctx context.Context, baseli
 			quickStable, lineStable, earlyFrames, fadeFrames = false, false, 0, 0
 		}
 		weakFullFocus := preFocusList != nil && out.sawWeakSelection && !out.sawBadgeTransient && targetBadgeAnchor.ID == 0
+		weakFullRecoveredPoll := weakFullFocus && !out.weakSinceStrong && out.lastVerifiedFrame.ID != 0
 		request := platform.FrameRequest{After: after}
 		if paced {
 			request = pacedStorageDetailRequest(after, previousFresh)
 		}
-		if focus != nil || weakFullFocus {
+		// While weakSinceStrong is still active, keep the 40 ms paced hold so
+		// a ~15 ms selection-border transition finishes before the next full
+		// frame instead of sampling a second consecutive weak frame. Only
+		// resume focused polling after a fresh full frame has restored strong
+		// selection.
+		if focus != nil || weakFullRecoveredPoll {
 			var stableSince time.Time
 			pollSpan, pollFrames := span, runLen
 			if lastSet {

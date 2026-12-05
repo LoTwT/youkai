@@ -1110,9 +1110,11 @@ func TestStorageWeakSelectionRecoversFastOnFullFrames(t *testing.T) {
 	view := &storagePreClickSparseView{scrollFastRegionView: &scrollFastRegionView{
 		storageReviewFrames: &storageReviewFrames{frames: frames},
 	}}
+	var reqAfter []time.Time
+	recordView := &weakRecoveryRequestRecorder{storagePreClickSparseView: view, reqAfter: &reqAfter}
 	pre := m.Match(before)
 	run := inventoryRun{
-		inv: inv, view: view, geo: before.Geometry, filterActive: true,
+		inv: inv, view: recordView, geo: before.Geometry, filterActive: true,
 		listMatch: pre, lastArrived: before.ArrivedAt, newestFrameID: before.ID,
 		rangeProof: positionRange{Verified: true},
 	}
@@ -1125,4 +1127,31 @@ func TestStorageWeakSelectionRecoversFastOnFullFrames(t *testing.T) {
 		t.Fatalf("weak recovery = {weak:%t sparse:%d frame:%d cov:%v fade:%d}, want weak=true sparse=2 frame=6 cov=nil fade=1",
 			out.sawWeakSelection, view.sparseCalls, out.frame.ID, out.frame.Coverage, run.focusAcceptFade)
 	}
+	// Request index 2 (for full frame 4 immediately after weak frame 3) must
+	// keep the 40 ms paced hold while weakSinceStrong is true, whereas request
+	// index 3 (for full frame 5 after strong recovery) resumes focused polling.
+	if len(reqAfter) < 4 {
+		t.Fatalf("recorded %d frame requests, want >= 4", len(reqAfter))
+	}
+	if gap := reqAfter[2].Sub(frames[1].ArrivedAt); gap < storageDetailCaptureHold {
+		t.Fatalf("post-weak request gap = %v, want >= %v paced hold while weakSinceStrong is true", gap, storageDetailCaptureHold)
+	}
+	if gap := reqAfter[3].Sub(frames[2].ArrivedAt); gap >= storageDetailCaptureHold {
+		t.Fatalf("post-recovery request gap = %v, want < %v focused poll after strong recovery", gap, storageDetailCaptureHold)
+	}
+}
+
+type weakRecoveryRequestRecorder struct {
+	*storagePreClickSparseView
+	reqAfter *[]time.Time
+}
+
+func (v *weakRecoveryRequestRecorder) Frame(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+	*v.reqAfter = append(*v.reqAfter, req.After)
+	return v.storagePreClickSparseView.Frame(ctx, req)
+}
+
+func (v *weakRecoveryRequestRecorder) FrameRegions(ctx context.Context, req platform.FrameRequest, tiles []image.Rectangle) (platform.Frame, error) {
+	*v.reqAfter = append(*v.reqAfter, req.After)
+	return v.storagePreClickSparseView.FrameRegions(ctx, req, tiles)
 }
