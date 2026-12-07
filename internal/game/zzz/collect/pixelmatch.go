@@ -342,12 +342,31 @@ func (m *PixelMatcher) managementState(img *image.RGBA, r image.Rectangle) Manag
 	}
 }
 
+// avatarRingPixel reports whether a pixel in the r=9..15 annulus counts as
+// avatar ring evidence. Legacy PageWarehouse avatars carry a bright neutral
+// outer ring; PageDriveStorage avatars carry a dark outer border so the
+// r=9..15 annulus lands on colored portrait hair/outfit/skin pixels and must
+// accept saturated non-dark pixels while still excluding the yellow-green
+// selection border.
+func avatarRingPixel(page PageKind, red, green, blue int) bool {
+	if page == PageDriveStorage {
+		peak := red
+		if green > peak {
+			peak = green
+		}
+		if blue > peak {
+			peak = blue
+		}
+		return peak >= 80 && !(green > 170 && blue < 100 && red > 130)
+	}
+	return neutral(red, green, blue, 100, 65)
+}
+
 // avatarState classifies an equipped-agent avatar probe. Present requires
-// a bright neutral annulus covering most directions around a portrait-like
-// core (bright enough and with enough internal range); absent requires
-// both a missing ring and an empty core. Everything else is unknown: a
-// selection corner glow or a partially covered avatar must not become
-// either answer.
+// an annulus covering most directions around a portrait-like core (bright
+// enough and with enough internal range); absent requires both a missing
+// ring and an empty core. Everything else is unknown: a selection corner
+// glow or a partially covered avatar must not become either answer.
 func (m *PixelMatcher) avatarState(img *image.RGBA, r image.Rectangle) AvatarState {
 	c := rectCenter(r)
 	// Ring and core probes only inspect pixels within radius 15 (d2 <= 225)
@@ -363,7 +382,7 @@ func (m *PixelMatcher) avatarState(img *image.RGBA, r image.Rectangle) AvatarSta
 			red, green, blue := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
 			dx, dy := x-c.X, y-c.Y
 			d2 := dx*dx + dy*dy
-			if d2 >= 81 && d2 <= 225 && neutral(red, green, blue, 100, 65) {
+			if d2 >= 81 && d2 <= 225 && avatarRingPixel(m.L.Page, red, green, blue) {
 				ring++
 				angle := math.Atan2(float64(dy), float64(dx)) + math.Pi
 				sector := int(angle / (math.Pi / 4))

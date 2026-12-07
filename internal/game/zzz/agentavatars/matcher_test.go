@@ -222,6 +222,14 @@ func TestFixedGeometrySelectionCornersAndHalfSkinMismatch(t *testing.T) {
 		t.Fatalf("skin1 with selection corners matched %d (%s): %s", res.AgentID, res.Template, res.Evidence)
 	}
 
+	// Verify +4px vertical list shift (observed after bottom-row auto-scroll)
+	// still matches cleanly within CenterTolY=4.
+	detailShift, listShift := syntheticStorageCropsWithShift(skin1, -2.0, 4.0, true)
+	resShift := m.MatchWithOptions(detailShift, listShift, opts)
+	if resShift.AgentID != 1581 || resShift.Template != "IconRoleCircle67_01" {
+		t.Fatalf("skin1 with +4px vertical shift matched %d (%s): %s", resShift.AgentID, resShift.Template, resShift.Evidence)
+	}
+
 	// Detail shows skin1, list shows skin2 of the SAME agent 1581: single-
 	// template consistency must reject because no single template clears both
 	// sides.
@@ -429,8 +437,8 @@ func TestCoarseToFineMatchesExhaustive(t *testing.T) {
 			detail, list := syntheticStorageCrops(img, -2.5, true)
 			dWins, relD := fixedCropWindows(detail, opts.Detail)
 			lWins, relL := fixedCropWindows(list, opts.List)
-			got := m.scoreWindows(dWins, lWins, true)
-			want := m.scoreCandidates(allActive, dWins, lWins, true)
+			got := m.scoreWindows(dWins, lWins, true, FixedMinScore, FixedMinSideScore)
+			want := m.scoreCandidates(allActive, dWins, lWins, true, FixedMinScore, FixedMinSideScore)
 			relD()
 			relL()
 			if got.AgentID != want.AgentID || got.Template != want.Template ||
@@ -485,7 +493,7 @@ func storageTestMatchOptions() MatchOptions {
 			CenterY:     23.0,
 			Diameter:    36.5,
 			CenterTolX:  3,
-			CenterTolY:  2,
+			CenterTolY:  4,
 			DiameterTol: 2,
 		},
 		IncludeSkins: true,
@@ -498,6 +506,10 @@ func storageTestMatchOptions() MatchOptions {
 // painting bright yellow-green selection-border pixels into the list crop's
 // top-right/bottom-right corners as observed on selected cards.
 func syntheticStorageCrops(asset image.Image, listShiftX float64, withSelectionCorners bool) (*image.RGBA, *image.RGBA) {
+	return syntheticStorageCropsWithShift(asset, listShiftX, 0, withSelectionCorners)
+}
+
+func syntheticStorageCropsWithShift(asset image.Image, listShiftX, listShiftY float64, withSelectionCorners bool) (*image.RGBA, *image.RGBA) {
 	detail := image.NewRGBA(image.Rect(0, 0, 44, 44))
 	list := image.NewRGBA(image.Rect(0, 0, 46, 46))
 	draw.Draw(detail, detail.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
@@ -519,9 +531,9 @@ func syntheticStorageCrops(asset image.Image, listShiftX float64, withSelectionC
 
 	// Detail colored disc: 31x31 centered at (21.5, 21.5) -> [6, 37).
 	xdraw.CatmullRom.Scale(detail, image.Rect(6, 6, 37, 37), asset, asset.Bounds(), xdraw.Over, nil)
-	// List colored disc: ~36-37px centered at (23 + listShiftX, 23).
+	// List colored disc: ~36-37px centered at (23 + listShiftX, 23 + listShiftY).
 	lx0 := int(23.0 + listShiftX - 18.0 + 0.5)
-	ly0 := 5
+	ly0 := int(23.0 + listShiftY - 18.0 + 0.5)
 	xdraw.CatmullRom.Scale(list, image.Rect(lx0, ly0, lx0+36, ly0+36), asset, asset.Bounds(), xdraw.Over, nil)
 
 	degrade(detail)

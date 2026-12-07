@@ -440,4 +440,48 @@ func TestAvatarState31x31ClampEquivalence(t *testing.T) {
 	if got := m.avatarState(unequipped, rect); got != AvatarAbsent {
 		t.Fatalf("unequipped 46x46 after outer mutation = %v, want AvatarAbsent", got)
 	}
+
+	// Saturated portrait annulus (e.g. blue/orange hair that fails neutral(100,65))
+	// must be AvatarPresent on PageDriveStorage while still rejecting yellow-green
+	// selection pixels and leaving legacy PageWarehouse neutral-only.
+	saturated := image.NewRGBA(rect)
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			dx, dy := x-c.X, y-c.Y
+			d2 := dx*dx + dy*dy
+			switch {
+			case d2 <= 64:
+				v := uint8(80 + ((x+y)%2)*140)
+				saturated.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 255})
+			case d2 >= 81 && d2 <= 225:
+				saturated.SetRGBA(x, y, color.RGBA{R: 40, G: 110, B: 220, A: 255})
+			default:
+				saturated.SetRGBA(x, y, color.RGBA{R: 16, G: 16, B: 18, A: 255})
+			}
+		}
+	}
+	if got := m.avatarState(saturated, rect); got != AvatarPresent {
+		t.Fatalf("drive-storage saturated portrait = %v, want AvatarPresent", got)
+	}
+	legacy := NewPixelMatcher(MacCloudLayout(), MacCloudCalibration())
+	if got := legacy.avatarState(saturated, rect); got == AvatarPresent {
+		t.Fatalf("legacy warehouse accepted saturated non-neutral ring: %v", got)
+	}
+
+	// Pure yellow-green selection color in r=9..15 with dark core stays AvatarAbsent.
+	selRing := image.NewRGBA(rect)
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			dx, dy := x-c.X, y-c.Y
+			d2 := dx*dx + dy*dy
+			if d2 >= 81 && d2 <= 225 {
+				selRing.SetRGBA(x, y, color.RGBA{R: 220, G: 245, B: 30, A: 255})
+			} else {
+				selRing.SetRGBA(x, y, color.RGBA{R: 16, G: 16, B: 18, A: 255})
+			}
+		}
+	}
+	if got := m.avatarState(selRing, rect); got != AvatarAbsent {
+		t.Fatalf("drive-storage yellow-green selection ring = %v, want AvatarAbsent", got)
+	}
 }

@@ -49,14 +49,21 @@ const (
 	// MaskRadius is the radius of the compared disc inside MatchSize.
 	MaskRadius = 13.0
 	// MinScore is the lowest combined detail/list correlation accepted as
-	// a reliable identity.
+	// a reliable identity in legacy circleBounds Match mode.
 	MinScore = 0.90
 	// MinMargin is the required gap between the best AgentID and the
-	// runner-up distinct AgentID.
+	// runner-up distinct AgentID in both legacy and fixed-geometry modes.
 	MinMargin = 0.08
 	// MinSideScore requires both the detail and the list avatar to carry
-	// their own evidence, not just the average.
+	// their own evidence in legacy circleBounds Match mode.
 	MinSideScore = 0.88
+	// FixedMinScore and FixedMinSideScore are the calibrated acceptance
+	// thresholds for fixed-geometry MatchWithOptions on Windows 1080p
+	// drive-storage crops (grounded in 1,040-disc live audit: 92x92
+	// cross-ID ceiling 0.799, unknown-skin ceiling 0.697/0.711, live
+	// known-template floor 0.875/0.844).
+	FixedMinScore     = 0.86
+	FixedMinSideScore = 0.82
 	// alignRadius is the integer pixel search around the detected circle in
 	// legacy circleBounds mode.
 	alignRadius = 1
@@ -282,7 +289,7 @@ func (m *Matcher) Match(detail, list image.Image) Result {
 	if !ok {
 		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
 	}
-	return m.scoreWindows(detailWins, listWins, false)
+	return m.scoreWindows(detailWins, listWins, false, MinScore, MinSideScore)
 }
 
 // MatchWithOptions identifies the equipper using calibrated crop-local disc
@@ -321,10 +328,10 @@ func (m *Matcher) MatchWithOptions(detail, list image.Image, opts MatchOptions) 
 	if len(listWins) == 0 {
 		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
 	}
-	return m.scoreWindows(detailWins, listWins, opts.IncludeSkins)
+	return m.scoreWindows(detailWins, listWins, opts.IncludeSkins, FixedMinScore, FixedMinSideScore)
 }
 
-func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins bool) Result {
+func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins bool, minScore, minSideScore float64) Result {
 	active := make([]int, 0, len(m.assets))
 	for i := range m.assets {
 		if !includeSkins && m.assets[i].isSkin {
@@ -337,7 +344,7 @@ func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins bo
 	}
 
 	candidates := m.selectCandidates(active, detailWins, listWins, includeSkins)
-	return m.scoreCandidates(candidates, detailWins, listWins, includeSkins)
+	return m.scoreCandidates(candidates, detailWins, listWins, includeSkins, minScore, minSideScore)
 }
 
 // selectCandidates narrows large fixed-geometry window banks via a coarse
@@ -406,7 +413,7 @@ func filterCoarse(wins []windowVec) []windowVec {
 	return out
 }
 
-func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windowVec, includeSkins bool) Result {
+func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windowVec, includeSkins bool, minScore, minSideScore float64) Result {
 	// Score every candidate template against both precomputed window banks.
 	detailBestID, detailBestScore := 0, -2.0
 	listBestID, listBestScore := 0, -2.0
@@ -469,11 +476,11 @@ func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windo
 
 	reason := ""
 	switch {
-	case top.combined < MinScore:
-		reason = fmt.Sprintf("the best candidate %d (%s) scores %.3f < %.3f", top.id, top.name, top.combined, MinScore)
-	case top.detail < MinSideScore || top.list < MinSideScore:
+	case top.combined < minScore:
+		reason = fmt.Sprintf("the best candidate %d (%s) scores %.3f < %.3f", top.id, top.name, top.combined, minScore)
+	case top.detail < minSideScore || top.list < minSideScore:
 		reason = fmt.Sprintf("candidate %d (%s) detail/list scores %.3f/%.3f are below %.3f",
-			top.id, top.name, top.detail, top.list, MinSideScore)
+			top.id, top.name, top.detail, top.list, minSideScore)
 	case detailBestID != top.id || listBestID != top.id:
 		reason = fmt.Sprintf("the detail avatar prefers %d and the list avatar prefers %d", detailBestID, listBestID)
 	case len(ranked) > 1 && res.Margin < MinMargin:
@@ -592,10 +599,11 @@ func EmbeddedAssetCount() int {
 
 // normalizeAsset reduces one native portrait to four unit-normalized masked
 // channel vectors packed contiguously and computes its masked-only collision
-// signature.
+// signature. BiLinear downsampling matches GPU UI mipmap filtering without
+// CatmullRom sharpening overshoot.
 func normalizeAsset(id int, name string, isSkin bool, src image.Image) (asset, error) {
 	rgba := image.NewRGBA(image.Rect(0, 0, MatchSize, MatchSize))
-	xdraw.CatmullRom.Scale(rgba, rgba.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+	xdraw.BiLinear.Scale(rgba, rgba.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	raw := extractMaskedRaw(rgba)
 	packed := make([]float32, 4*len(maskPoints))
 	normalizeMaskedRawInto(raw, packed)

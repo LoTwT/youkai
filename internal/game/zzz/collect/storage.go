@@ -482,7 +482,7 @@ func StorageLayout() Layout {
 			CenterY:     -48.0,
 			Diameter:    36.5,
 			CenterTolX:  3,
-			CenterTolY:  2,
+			CenterTolY:  4,
 			DiameterTol: 2,
 		},
 		TopManagement: image.Rect(1509, 820, 1537, 855),
