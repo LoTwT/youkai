@@ -71,8 +71,9 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 	if m.defaultCount != 65 || len(m.assets) != wantTotal {
 		t.Fatalf("matcher loaded %d defaults / %d total, want 65 / %d", m.defaultCount, len(m.assets), wantTotal)
 	}
-	if len(m.crossIDPeers) != 0 {
-		t.Fatalf("unexpected cross-AgentID duplicate embedded portraits: %v", m.crossIDPeers)
+	if len(m.crossIDPeers) != 0 || len(m.legacyCrossIDPeers) != 0 {
+		t.Fatalf("unexpected cross-AgentID duplicate embedded portraits: fixed=%v legacy=%v",
+			m.crossIDPeers, m.legacyCrossIDPeers)
 	}
 
 	entries, err := embedded.ReadDir(assetDir)
@@ -410,10 +411,10 @@ func sameAgentTemplate(agent zzz.Agent, name string) bool {
 	return false
 }
 
-// TestCoarseToFineMatchesExhaustive verifies that coarse-to-fine candidate
-// pruning preserves exact winner scores, identity verdicts, and close
-// runner-up margins compared to exhaustive evaluation across portraits with
-// edge-column drift.
+// TestCoarseToFineMatchesExhaustive verifies that whenever scoreWindows
+// accepts a non-zero AgentID, the entire Result (winner, scores, runner-up,
+// margin, and evidence) is bit-for-bit identical to full exhaustive scoring
+// across all active templates.
 func TestCoarseToFineMatchesExhaustive(t *testing.T) {
 	m, err := New()
 	if err != nil {
@@ -437,22 +438,183 @@ func TestCoarseToFineMatchesExhaustive(t *testing.T) {
 			detail, list := syntheticStorageCrops(img, -2.5, true)
 			dWins, relD := fixedCropWindows(detail, opts.Detail)
 			lWins, relL := fixedCropWindows(list, opts.List)
-			got := m.scoreWindows(dWins, lWins, true, FixedMinScore, FixedMinSideScore)
-			want := m.scoreCandidates(allActive, dWins, lWins, true, FixedMinScore, FixedMinSideScore)
+			got := m.scoreWindows(dWins, lWins, true, false, FixedMinScore, FixedMinSideScore)
+			want := m.scoreCandidates(allActive, dWins, lWins, true, false, FixedMinScore, FixedMinSideScore)
 			relD()
 			relL()
-			if got.AgentID != want.AgentID || got.Template != want.Template ||
-				got.Score != want.Score || got.DetailScore != want.DetailScore || got.ListScore != want.ListScore {
-				t.Fatalf("%s winner mismatch: coarse=%+v exhaustive=%+v", name, got, want)
-			}
-			if want.Margin < MinMargin+0.10 && got.Second != want.Second {
-				t.Fatalf("%s close runner-up mismatch: coarse=%.4f exhaustive=%.4f", name, got.Second, want.Second)
-			}
-			if math.Abs(got.Second-want.Second) > 0.02 {
-				t.Fatalf("%s runner-up drift %.4f > 0.02 (coarse=%.4f exhaustive=%.4f)",
-					name, math.Abs(got.Second-want.Second), got.Second, want.Second)
+			if got != want {
+				t.Fatalf("%s scoreWindows=%+v != exhaustive=%+v", name, got, want)
 			}
 		}
+	}
+}
+
+// TestAcceptPathExhaustiveVetoRejectsCoarseMissedCompetitor constructs a
+// window bank where a non-shortlisted competitor scores low on every coarse
+// window yet peaks on a fine-only window closely enough to shrink the
+// cross-ID margin below MinMargin. Coarse-only scoring would wrongly accept;
+// scoreWindows must catch the competitor on the accept path and reject.
+func TestAcceptPathExhaustiveVetoRejectsCoarseMissedCompetitor(t *testing.T) {
+	vecLen := 4 * len(maskPoints)
+	n := len(maskPoints)
+	unitVec := func(seed int) []float32 {
+		v := make([]float32, vecLen)
+		for c := 0; c < 4; c++ {
+			out := v[c*n : (c+1)*n]
+			var sum float64
+			for k := 0; k < n; k++ {
+				val := math.Sin(float64((k+1)*(seed+3)+c*17)) + 0.5*math.Cos(float64((k+1)*(seed*2+1)))
+				out[k] = float32(val)
+				sum += val
+			}
+			mean := sum / float64(n)
+			var sq float64
+			for k := 0; k < n; k++ {
+				d := float64(out[k]) - mean
+				out[k] = float32(d)
+				sq += d * d
+			}
+			inv := float32(1.0 / math.Sqrt(sq))
+			for k := 0; k < n; k++ {
+				out[k] *= inv
+			}
+		}
+		return v
+	}
+
+	// Build 25 distinct agents: agent 1001 matches the coarse+fine window
+	// cleanly; agent 2000 (index 24) is orthogonal/negative on the coarse
+	// window so it misses top-16, but matches a fine-only window at ~0.95
+	// (shrinking margin well below 0.08).
+	winner := unitVec(1)
+	sneaky := unitVec(99)
+	negWinner := make([]float32, vecLen)
+	for i := range winner {
+		negWinner[i] = -winner[i]
+	}
+
+	m := &Matcher{
+		assets:             make([]asset, 0, 25),
+		crossIDPeers:       make(map[int][]int),
+		legacyCrossIDPeers: make(map[int][]int),
+	}
+	m.assets = append(m.assets, asset{id: 1001, name: "winner", packed: winner})
+	for i := 1; i <= 23; i++ {
+		// Mildly correlated with winner on coarse so all 23 outrank sneaky
+		// (which is aligned to -winner on coarse) and push sneaky out of top-16.
+		base := unitVec(i + 10)
+		v := make([]float32, vecLen)
+		for c := 0; c < 4; c++ {
+			var sq float64
+			for k := 0; k < n; k++ {
+				idx := c*n + k
+				val := float64(0.35*winner[idx] + 0.65*base[idx])
+				v[idx] = float32(val)
+				sq += val * val
+			}
+			inv := float32(1.0 / math.Sqrt(sq))
+			for k := 0; k < n; k++ {
+				v[c*n+k] *= inv
+			}
+		}
+		m.assets = append(m.assets, asset{id: 1001 + i, name: "filler", packed: v})
+	}
+	m.assets = append(m.assets, asset{id: 2000, name: "sneaky_veto", packed: sneaky})
+
+	// Build 28 windows (> 27 so coarse pruning triggers): 1 coarse window
+	// matching winner, 26 fine filler windows matching winner, and 1 fine-only
+	// window matching sneaky (score ~0.95).
+	blendSneaky := make([]float32, vecLen)
+	for c := 0; c < 4; c++ {
+		var sq float64
+		for k := 0; k < n; k++ {
+			idx := c*n + k
+			val := float64(0.96*sneaky[idx] + 0.28*winner[idx])
+			blendSneaky[idx] = float32(val)
+			sq += val * val
+		}
+		inv := float32(1.0 / math.Sqrt(sq))
+		for k := 0; k < n; k++ {
+			blendSneaky[c*n+k] *= inv
+		}
+	}
+	wins := make([]windowVec, 0, 28)
+	wins = append(wins, windowVec{packed: winner, coarse: true})
+	for i := 0; i < 26; i++ {
+		wins = append(wins, windowVec{packed: winner, coarse: false})
+	}
+	wins = append(wins, windowVec{packed: blendSneaky, coarse: false})
+
+	active := make([]int, len(m.assets))
+	for i := range active {
+		active[i] = i
+	}
+	shortlist := m.selectCandidates(active, wins, wins, true, false)
+	for _, idx := range shortlist {
+		if m.assets[idx].id == 2000 {
+			t.Fatal("test setup failed: sneaky competitor unexpectedly entered coarse shortlist")
+		}
+	}
+	// Coarse-only shortlist would wrongly accept agent 1001.
+	coarseOnly := m.scoreCandidates(shortlist, wins, wins, true, false, FixedMinScore, FixedMinSideScore)
+	if coarseOnly.AgentID != 1001 {
+		t.Fatalf("coarse-only setup = %+v, want acceptance of 1001", coarseOnly)
+	}
+	// Full scoreWindows must run exhaustive veto and reject (margin < 0.08).
+	got := m.scoreWindows(wins, wins, true, false, FixedMinScore, FixedMinSideScore)
+	want := m.scoreCandidates(active, wins, wins, true, false, FixedMinScore, FixedMinSideScore)
+	if got.AgentID != 0 {
+		t.Fatalf("scoreWindows accepted %d despite fine-only competitor, want 0: %+v", got.AgentID, got)
+	}
+	if got != want {
+		t.Fatalf("scoreWindows=%+v != exhaustive=%+v", got, want)
+	}
+}
+
+// TestLegacyMatchUsesCatmullRomTemplates verifies that legacy Match keeps
+// CatmullRom default templates isolated from fixed-geometry BiLinear
+// templates so legacy scores and verdicts remain unchanged.
+func TestLegacyMatchUsesCatmullRomTemplates(t *testing.T) {
+	m, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	detail := loadPNG(t, filepath.Join("testdata", "s2-70-detail-avatar.png"))
+	list := loadPNG(t, filepath.Join("testdata", "s2-70-list-avatar.png"))
+	dWins, ok := legacyCropWindows(detail)
+	if !ok {
+		t.Fatal("legacyCropWindows(detail) failed")
+	}
+	lWins, ok := legacyCropWindows(list)
+	if !ok {
+		t.Fatal("legacyCropWindows(list) failed")
+	}
+	got := m.Match(detail, list)
+	wantLegacy := m.scoreWindows(dWins, lWins, false, true, MinScore, MinSideScore)
+	if got != wantLegacy {
+		t.Fatalf("Match = %+v, want CatmullRom legacy result %+v", got, wantLegacy)
+	}
+	// Verify every default asset carries a distinct CatmullRom vector.
+	differ := 0
+	for _, a := range m.assets {
+		if a.isSkin {
+			if len(a.legacyPacked) != 0 {
+				t.Fatalf("skin %s unexpectedly populated legacyPacked", a.name)
+			}
+			continue
+		}
+		if len(a.legacyPacked) != len(a.packed) {
+			t.Fatalf("default %s legacyPacked len = %d, want %d", a.name, len(a.legacyPacked), len(a.packed))
+		}
+		for i := range a.packed {
+			if a.packed[i] != a.legacyPacked[i] {
+				differ++
+				break
+			}
+		}
+	}
+	if differ != m.defaultCount {
+		t.Fatalf("%d/%d defaults differed between BiLinear and CatmullRom", differ, m.defaultCount)
 	}
 }
 
@@ -474,6 +636,33 @@ func BenchmarkMatchWithOptions(b *testing.B) {
 		res := m.MatchWithOptions(detail, list, opts)
 		if res.AgentID != 1581 {
 			b.Fatalf("got %d, want 1581", res.AgentID)
+		}
+	}
+}
+
+func BenchmarkMatchWithOptionsReject(b *testing.B) {
+	m, err := New()
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	a, ok := AvatarImage(1011)
+	if !ok {
+		b.Fatal("AvatarImage(1011) failed")
+	}
+	other, ok := AvatarImage(1191)
+	if !ok {
+		b.Fatal("AvatarImage(1191) failed")
+	}
+	detail, _ := syntheticStorageCrops(a, 0, true)
+	_, list := syntheticStorageCrops(other, 0, true)
+	opts := storageTestMatchOptions()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := m.MatchWithOptions(detail, list, opts)
+		if res.AgentID != 0 {
+			b.Fatalf("got %d, want 0", res.AgentID)
 		}
 	}
 }

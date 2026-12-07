@@ -148,9 +148,12 @@ type Matcher struct {
 	assets       []asset
 	defaultCount int
 	// crossIDPeers maps a template index to indices of other templates that
-	// share identical masked normalized pixels under a different AgentID.
+	// share identical BiLinear masked pixels under a different AgentID (for
+	// fixed-geometry MatchWithOptions). legacyCrossIDPeers indexes the same
+	// relation over CatmullRom default portraits for legacy Match.
 	// Same-AgentID duplicate skins are intentionally excluded.
-	crossIDPeers map[int][]int
+	crossIDPeers       map[int][]int
+	legacyCrossIDPeers map[int][]int
 }
 
 // templateSpec describes one raw portrait image to normalize into a Matcher.
@@ -165,12 +168,16 @@ type templateSpec struct {
 // masked channel vectors (gray, R, G, B) packed contiguously into packed
 // (length 4*len(maskPoints)). Any flat/invalid channel is zero-filled so
 // exact 4-channel mean NCC is a single branchless dot product divided by 4.
+// Default portraits also retain legacyPacked normalized with CatmullRom so
+// legacy Match preserves its original scores and verdicts.
 type asset struct {
-	id     int
-	name   string
-	isSkin bool
-	packed []float32
-	sig    [32]byte
+	id           int
+	name         string
+	isSkin       bool
+	packed       []float32
+	legacyPacked []float32
+	sig          [32]byte
+	legacySig    [32]byte
 }
 
 // windowVec is one precomputed candidate crop window (either a ±1 legacy
@@ -243,10 +250,12 @@ func decodeEmbedded(name string, agentID int) (image.Image, error) {
 // winners.
 func buildMatcher(specs []templateSpec) (*Matcher, error) {
 	m := &Matcher{
-		assets:       make([]asset, 0, len(specs)),
-		crossIDPeers: make(map[int][]int),
+		assets:             make([]asset, 0, len(specs)),
+		crossIDPeers:       make(map[int][]int),
+		legacyCrossIDPeers: make(map[int][]int),
 	}
 	bySig := make(map[[32]byte][]int, len(specs))
+	byLegacySig := make(map[[32]byte][]int, len(specs))
 	for _, spec := range specs {
 		a, err := normalizeAsset(spec.id, spec.name, spec.isSkin, spec.img)
 		if err != nil {
@@ -254,24 +263,30 @@ func buildMatcher(specs []templateSpec) (*Matcher, error) {
 		}
 		idx := len(m.assets)
 		m.assets = append(m.assets, a)
+		bySig[a.sig] = append(bySig[a.sig], idx)
 		if !spec.isSkin {
 			m.defaultCount++
+			byLegacySig[a.legacySig] = append(byLegacySig[a.legacySig], idx)
 		}
-		bySig[a.sig] = append(bySig[a.sig], idx)
 	}
+	indexCrossIDPeers(m.assets, bySig, m.crossIDPeers)
+	indexCrossIDPeers(m.assets, byLegacySig, m.legacyCrossIDPeers)
+	return m, nil
+}
+
+func indexCrossIDPeers(assets []asset, bySig map[[32]byte][]int, dst map[int][]int) {
 	for _, group := range bySig {
 		if len(group) < 2 {
 			continue
 		}
 		for _, i := range group {
 			for _, j := range group {
-				if i != j && m.assets[i].id != m.assets[j].id {
-					m.crossIDPeers[i] = append(m.crossIDPeers[i], j)
+				if i != j && assets[i].id != assets[j].id {
+					dst[i] = append(dst[i], j)
 				}
 			}
 		}
 	}
-	return m, nil
 }
 
 // Match identifies the equipper from the detail and list avatar crops using
@@ -289,7 +304,7 @@ func (m *Matcher) Match(detail, list image.Image) Result {
 	if !ok {
 		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
 	}
-	return m.scoreWindows(detailWins, listWins, false, MinScore, MinSideScore)
+	return m.scoreWindows(detailWins, listWins, false, true, MinScore, MinSideScore)
 }
 
 // MatchWithOptions identifies the equipper using calibrated crop-local disc
@@ -328,10 +343,26 @@ func (m *Matcher) MatchWithOptions(detail, list image.Image, opts MatchOptions) 
 	if len(listWins) == 0 {
 		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
 	}
-	return m.scoreWindows(detailWins, listWins, opts.IncludeSkins, FixedMinScore, FixedMinSideScore)
+	return m.scoreWindows(detailWins, listWins, opts.IncludeSkins, false, FixedMinScore, FixedMinSideScore)
 }
 
-func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins bool, minScore, minSideScore float64) Result {
+type scoreAccumulator struct {
+	detailBestID    int
+	detailBestScore float64
+	listBestID      int
+	listBestScore   float64
+	bestByID        map[int]scoredTemplate
+}
+
+func newScoreAccumulator(capacity int) *scoreAccumulator {
+	return &scoreAccumulator{
+		detailBestScore: -2.0,
+		listBestScore:   -2.0,
+		bestByID:        make(map[int]scoredTemplate, capacity),
+	}
+}
+
+func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins, legacy bool, minScore, minSideScore float64) Result {
 	active := make([]int, 0, len(m.assets))
 	for i := range m.assets {
 		if !includeSkins && m.assets[i].isSkin {
@@ -343,15 +374,37 @@ func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins bo
 		return Result{Evidence: "agent avatar match unavailable: no active templates"}
 	}
 
-	candidates := m.selectCandidates(active, detailWins, listWins, includeSkins)
-	return m.scoreCandidates(candidates, detailWins, listWins, includeSkins, minScore, minSideScore)
+	candidates := m.selectCandidates(active, detailWins, listWins, includeSkins, legacy)
+	acc := newScoreAccumulator(len(active))
+	m.accumulateScores(acc, candidates, detailWins, listWins, legacy)
+	res := m.finalizeScore(acc, includeSkins, legacy, minScore, minSideScore)
+
+	// Fast coarse rejection is safe, but before emitting any non-zero AgentID
+	// evaluate all remaining active templates on the full fine grid so a
+	// non-shortlisted competitor peaking at a skipped offset can still flip
+	// side-best agreement or shrink the cross-ID margin below MinMargin.
+	if res.AgentID != 0 && len(candidates) < len(active) {
+		scored := make(map[int]bool, len(candidates))
+		for _, idx := range candidates {
+			scored[idx] = true
+		}
+		remaining := make([]int, 0, len(active)-len(candidates))
+		for _, idx := range active {
+			if !scored[idx] {
+				remaining = append(remaining, idx)
+			}
+		}
+		m.accumulateScores(acc, remaining, detailWins, listWins, legacy)
+		res = m.finalizeScore(acc, includeSkins, legacy, minScore, minSideScore)
+	}
+	return res
 }
 
 // selectCandidates narrows large fixed-geometry window banks via a coarse
 // pass over stride-2 windows before running the full fine grid on the
 // finalists. Small window banks (such as legacy 9-window Match) skip
 // pruning and evaluate every active template directly.
-func (m *Matcher) selectCandidates(active []int, detailWins, listWins []windowVec, includeSkins bool) []int {
+func (m *Matcher) selectCandidates(active []int, detailWins, listWins []windowVec, includeSkins, legacy bool) []int {
 	const shortlistK = 16
 	if len(active) <= shortlistK || (len(detailWins) <= 27 && len(listWins) <= 27) {
 		return active
@@ -371,11 +424,15 @@ func (m *Matcher) selectCandidates(active []int, detailWins, listWins []windowVe
 	scores := make([]coarseScore, len(active))
 	for i, idx := range active {
 		a := &m.assets[idx]
-		ds := a.bestScore(coarseDetail)
-		ls := a.bestScore(coarseList)
+		ds := a.bestScore(coarseDetail, legacy)
+		ls := a.bestScore(coarseList, legacy)
 		scores[i] = coarseScore{idx: idx, detail: ds, list: ls, combined: (ds + ls) / 2}
 	}
 
+	peerMap := m.crossIDPeers
+	if legacy {
+		peerMap = m.legacyCrossIDPeers
+	}
 	picked := make(map[int]bool, shortlistK*3)
 	addTop := func(less func(i, j int) bool) {
 		sort.Slice(scores, less)
@@ -383,7 +440,7 @@ func (m *Matcher) selectCandidates(active []int, detailWins, listWins []windowVe
 		for i := 0; i < limit; i++ {
 			idx := scores[i].idx
 			picked[idx] = true
-			for _, peer := range m.crossIDPeers[idx] {
+			for _, peer := range peerMap[idx] {
 				if includeSkins || !m.assets[peer].isSkin {
 					picked[peer] = true
 				}
@@ -413,16 +470,17 @@ func filterCoarse(wins []windowVec) []windowVec {
 	return out
 }
 
-func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windowVec, includeSkins bool, minScore, minSideScore float64) Result {
-	// Score every candidate template against both precomputed window banks.
-	detailBestID, detailBestScore := 0, -2.0
-	listBestID, listBestScore := 0, -2.0
-	bestByID := make(map[int]scoredTemplate, len(candidates))
+func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windowVec, includeSkins, legacy bool, minScore, minSideScore float64) Result {
+	acc := newScoreAccumulator(len(candidates))
+	m.accumulateScores(acc, candidates, detailWins, listWins, legacy)
+	return m.finalizeScore(acc, includeSkins, legacy, minScore, minSideScore)
+}
 
+func (m *Matcher) accumulateScores(acc *scoreAccumulator, candidates []int, detailWins, listWins []windowVec, legacy bool) {
 	for _, idx := range candidates {
 		a := &m.assets[idx]
-		ds := a.bestScore(detailWins)
-		ls := a.bestScore(listWins)
+		ds := a.bestScore(detailWins, legacy)
+		ls := a.bestScore(listWins, legacy)
 		st := scoredTemplate{
 			idx:      idx,
 			id:       a.id,
@@ -431,19 +489,21 @@ func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windo
 			list:     ls,
 			combined: (ds + ls) / 2,
 		}
-		if ds > detailBestScore || (ds == detailBestScore && a.id < detailBestID) {
-			detailBestScore, detailBestID = ds, a.id
+		if ds > acc.detailBestScore || (ds == acc.detailBestScore && a.id < acc.detailBestID) {
+			acc.detailBestScore, acc.detailBestID = ds, a.id
 		}
-		if ls > listBestScore || (ls == listBestScore && a.id < listBestID) {
-			listBestScore, listBestID = ls, a.id
+		if ls > acc.listBestScore || (ls == acc.listBestScore && a.id < acc.listBestID) {
+			acc.listBestScore, acc.listBestID = ls, a.id
 		}
-		if prev, ok := bestByID[a.id]; !ok || st.combined > prev.combined || (st.combined == prev.combined && st.idx < prev.idx) {
-			bestByID[a.id] = st
+		if prev, ok := acc.bestByID[a.id]; !ok || st.combined > prev.combined || (st.combined == prev.combined && st.idx < prev.idx) {
+			acc.bestByID[a.id] = st
 		}
 	}
+}
 
-	ranked := make([]scoredTemplate, 0, len(bestByID))
-	for _, st := range bestByID {
+func (m *Matcher) finalizeScore(acc *scoreAccumulator, includeSkins, legacy bool, minScore, minSideScore float64) Result {
+	ranked := make([]scoredTemplate, 0, len(acc.bestByID))
+	for _, st := range acc.bestByID {
 		ranked = append(ranked, st)
 	}
 	sort.Slice(ranked, func(i, j int) bool {
@@ -467,7 +527,7 @@ func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windo
 		Margin:      top.combined - second.combined,
 	}
 
-	if peerID, ambiguous := m.activeCrossIDCollision(top.idx, includeSkins); ambiguous {
+	if peerID, ambiguous := m.activeCrossIDCollision(top.idx, includeSkins, legacy); ambiguous {
 		res.Evidence = fmt.Sprintf(
 			"agent avatar match unavailable: agents %d and %d embed identical portraits (template %s, score %.3f), so the identity is ambiguous",
 			top.id, peerID, top.name, top.combined)
@@ -481,8 +541,8 @@ func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windo
 	case top.detail < minSideScore || top.list < minSideScore:
 		reason = fmt.Sprintf("candidate %d (%s) detail/list scores %.3f/%.3f are below %.3f",
 			top.id, top.name, top.detail, top.list, minSideScore)
-	case detailBestID != top.id || listBestID != top.id:
-		reason = fmt.Sprintf("the detail avatar prefers %d and the list avatar prefers %d", detailBestID, listBestID)
+	case acc.detailBestID != top.id || acc.listBestID != top.id:
+		reason = fmt.Sprintf("the detail avatar prefers %d and the list avatar prefers %d", acc.detailBestID, acc.listBestID)
 	case len(ranked) > 1 && res.Margin < MinMargin:
 		reason = fmt.Sprintf("the top two candidates %d and %d differ by %.3f < %.3f",
 			top.id, second.id, res.Margin, MinMargin)
@@ -500,8 +560,12 @@ func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windo
 	return res
 }
 
-func (m *Matcher) activeCrossIDCollision(idx int, includeSkins bool) (int, bool) {
-	peers := m.crossIDPeers[idx]
+func (m *Matcher) activeCrossIDCollision(idx int, includeSkins, legacy bool) (int, bool) {
+	peerMap := m.crossIDPeers
+	if legacy {
+		peerMap = m.legacyCrossIDPeers
+	}
+	peers := peerMap[idx]
 	if len(peers) == 0 {
 		return 0, false
 	}
@@ -599,21 +663,32 @@ func EmbeddedAssetCount() int {
 
 // normalizeAsset reduces one native portrait to four unit-normalized masked
 // channel vectors packed contiguously and computes its masked-only collision
-// signature. BiLinear downsampling matches GPU UI mipmap filtering without
-// CatmullRom sharpening overshoot.
+// signature. Fixed-geometry MatchWithOptions uses BiLinear downsampling to
+// match GPU UI mipmap filtering; default portraits also retain a CatmullRom
+// vector so legacy Match preserves its original scores and verdicts.
 func normalizeAsset(id int, name string, isSkin bool, src image.Image) (asset, error) {
 	rgba := image.NewRGBA(image.Rect(0, 0, MatchSize, MatchSize))
 	xdraw.BiLinear.Scale(rgba, rgba.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	raw := extractMaskedRaw(rgba)
 	packed := make([]float32, 4*len(maskPoints))
 	normalizeMaskedRawInto(raw, packed)
-	return asset{
+	a := asset{
 		id:     id,
 		name:   name,
 		isSkin: isSkin,
 		packed: packed,
 		sig:    hashMaskedRaw(raw),
-	}, nil
+	}
+	if !isSkin {
+		legacyRGBA := image.NewRGBA(image.Rect(0, 0, MatchSize, MatchSize))
+		xdraw.CatmullRom.Scale(legacyRGBA, legacyRGBA.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+		legacyRaw := extractMaskedRaw(legacyRGBA)
+		legacyPacked := make([]float32, 4*len(maskPoints))
+		normalizeMaskedRawInto(legacyRaw, legacyPacked)
+		a.legacyPacked = legacyPacked
+		a.legacySig = hashMaskedRaw(legacyRaw)
+	}
+	return a, nil
 }
 
 func extractMaskedRaw(img *image.RGBA) [4][]float32 {
@@ -841,9 +916,12 @@ func fixedCropWindows(rgba *image.RGBA, g CropGeometry) ([]windowVec, func()) {
 	return wins, release
 }
 
-func (a *asset) bestScore(wins []windowVec) float64 {
+func (a *asset) bestScore(wins []windowVec, legacy bool) float64 {
 	best := -2.0
 	ap := a.packed
+	if legacy {
+		ap = a.legacyPacked
+	}
 	for i := range wins {
 		v := dotFloat32(ap, wins[i].packed) * 0.25
 		if v > best {
