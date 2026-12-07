@@ -300,6 +300,11 @@ type Observation struct {
 	// FadeGain is the inverse-alpha linear scale (>1.0) applied to detail
 	// line crops when drive-storage fadeLock admitted a mid-fade frame.
 	FadeGain float64 `json:"fadeGain,omitempty"`
+	// AvatarMatch carries the calibrated frame-pixel disc geometry and
+	// skin-matching scope for drive-storage admissions. It is runtime-only
+	// metadata for the application projection and is excluded from the
+	// persisted capture JSON.
+	AvatarMatch *AvatarMatchSpec `json:"-"`
 	// Lines are the detail pane's line regions actually present on this
 	// disc, in reading order: name, level, main, sub1..sub3 and, only for
 	// a four-substat disc, sub4.
@@ -3136,6 +3141,7 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 		EquippedState:      equippedState,
 		EquippedEvidence:   equippedEvidence,
 		FadeGain:           out.fadeGain,
+		AvatarMatch:        run.inv.Layout.AvatarMatchSpecFor(i),
 		Lines:              run.inv.Layout.detailLines(out.match.Detail.Substats),
 		Context:            run.inv.Layout.contextLines(i),
 		VisitIndex:         run.visitIndex + 1,

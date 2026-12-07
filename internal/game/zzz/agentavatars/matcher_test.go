@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,13 +17,16 @@ import (
 )
 
 // TestEmbeddedAvatarCatalog pins the embedded set to the Nanoka 3.4
-// catalog: 65 decodable 142x142 circular icons, one file per catalog
-// association with no orphans, and no byte-identical normalized portraits.
+// catalog: 65 default + 27 skin decodable 142x142 circular icons (92
+// total), one file per catalog association with no orphans, < 2 MiB total,
+// and no cross-AgentID duplicate masked portraits.
 func TestEmbeddedAvatarCatalog(t *testing.T) {
 	agents := zzz.Agents()
 	if len(agents) != 65 {
 		t.Fatalf("catalog has %d agents, want 65", len(agents))
 	}
+	catalogFiles := make(map[string]bool)
+	skinCount := 0
 	for _, agent := range agents {
 		if agent.Avatar == "" {
 			t.Fatalf("agent %d (%s) has no embedded avatar", agent.ID, agent.Name)
@@ -37,24 +41,40 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 		if got := img.Bounds().Size(); got != image.Pt(assetSize, assetSize) {
 			t.Fatalf("agent %d avatar is %v, want %dx%d", agent.ID, got, assetSize, assetSize)
 		}
+		catalogFiles[agent.Avatar+".webp"] = true
+		for _, skin := range zzz.AgentSkinAvatars(agent.ID) {
+			skinImg, ok := AssetImage(skin)
+			if !ok {
+				t.Fatalf("AssetImage(%q) for agent %d failed", skin, agent.ID)
+			}
+			if got := skinImg.Bounds().Size(); got != image.Pt(assetSize, assetSize) {
+				t.Fatalf("agent %d skin %s is %v, want %dx%d", agent.ID, skin, got, assetSize, assetSize)
+			}
+			if catalogFiles[skin+".webp"] {
+				t.Fatalf("duplicate catalog asset %s", skin)
+			}
+			catalogFiles[skin+".webp"] = true
+			skinCount++
+		}
 	}
-	if got := EmbeddedAssetCount(); got != 65 {
-		t.Fatalf("embedded files = %d, want 65", got)
+	if skinCount != 27 {
+		t.Fatalf("skin asset count = %d, want 27", skinCount)
+	}
+	const wantTotal = 65 + 27
+	if got := EmbeddedAssetCount(); got != wantTotal {
+		t.Fatalf("embedded files = %d, want %d", got, wantTotal)
 	}
 	m, err := New()
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if len(m.duplicates) != 0 {
-		t.Fatalf("unexpected duplicate embedded portraits: %v", m.duplicates)
+	if m.defaultCount != 65 || len(m.assets) != wantTotal {
+		t.Fatalf("matcher loaded %d defaults / %d total, want 65 / %d", m.defaultCount, len(m.assets), wantTotal)
+	}
+	if len(m.crossIDPeers) != 0 {
+		t.Fatalf("unexpected cross-AgentID duplicate embedded portraits: %v", m.crossIDPeers)
 	}
 
-	catalogFiles := make(map[string]bool)
-	for _, agent := range agents {
-		if agent.Avatar != "" {
-			catalogFiles[agent.Avatar+".webp"] = true
-		}
-	}
 	entries, err := embedded.ReadDir(assetDir)
 	if err != nil {
 		t.Fatalf("read embedded assets: %v", err)
@@ -75,9 +95,9 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 	}
 }
 
-// TestSyntheticMatchesEveryAvailableAgent scales each embedded icon into
-// the real detail/list crop geometry, adds deterministic ±3 noise, and
-// requires the matcher to return exactly that id for all 65 agents.
+// TestSyntheticMatchesEveryAvailableAgent scales each embedded default icon
+// into the legacy detail/list crop geometry, adds deterministic ±3 noise,
+// and requires legacy Match to return exactly that id for all 65 agents.
 func TestSyntheticMatchesEveryAvailableAgent(t *testing.T) {
 	m, err := New()
 	if err != nil {
@@ -106,7 +126,207 @@ func TestSyntheticMatchesEveryAvailableAgent(t *testing.T) {
 			minScore, minID = res.Score, agent.ID
 		}
 	}
-	t.Logf("minimum synthetic match score %.3f (agent %d)", minScore, minID)
+	t.Logf("minimum legacy synthetic match score %.3f (agent %d)", minScore, minID)
+}
+
+// TestFixedGeometryMatchesAllDefaultsAndSkins verifies MatchWithOptions on
+// calibrated 1080p Windows drive-storage geometry (44x44 detail with 31px
+// disc, 46x46 card with 36.5px disc), including bright yellow-green
+// selection-border corner contamination on the card crop and ±2.5px
+// edge-column horizontal drift.
+func TestFixedGeometryMatchesAllDefaultsAndSkins(t *testing.T) {
+	m, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	opts := storageTestMatchOptions()
+
+	minScore, minMargin := 1.0, 1.0
+	minName := ""
+	checked := 0
+	for _, agent := range zzz.Agents() {
+		names := append([]string{agent.Avatar}, zzz.AgentSkinAvatars(agent.ID)...)
+		for i, name := range names {
+			asset, ok := AssetImage(name)
+			if !ok {
+				t.Fatalf("AssetImage(%q) failed", name)
+			}
+			// Alternate edge-column horizontal shifts across portraits (-2.5, 0, +2.5).
+			shiftX := float64((checked%3)-1) * 2.5
+			detail, list := syntheticStorageCrops(asset, shiftX, true)
+			res := m.MatchWithOptions(detail, list, opts)
+			if res.AgentID != agent.ID {
+				t.Fatalf("agent %d (%s, shiftX=%.1f) matched %d (score %.3f, detail %.3f, list %.3f, second %.3f, margin %.3f): %s",
+					agent.ID, name, shiftX, res.AgentID, res.Score, res.DetailScore, res.ListScore, res.Second, res.Margin, res.Evidence)
+			}
+			if res.Template != name {
+				// Same-AgentID byte-identical masked skins (such as
+				// IconRoleCircle1641_01 and IconRoleCircle1641_02) tie on
+				// score and deterministically pick the earlier template of
+				// the same agent.
+				if !sameAgentTemplate(agent, res.Template) {
+					t.Fatalf("agent %d (%s) matched template %q from another agent", agent.ID, name, res.Template)
+				}
+			}
+			if res.Score < MinScore || res.DetailScore < MinSideScore || res.ListScore < MinSideScore || res.Margin < MinMargin {
+				t.Fatalf("agent %d (%s) score %.3f (%.3f/%.3f) margin %.3f below floor: %s",
+					agent.ID, name, res.Score, res.DetailScore, res.ListScore, res.Margin, res.Evidence)
+			}
+			if res.Score < minScore {
+				minScore, minName = res.Score, name
+			}
+			if res.Margin < minMargin {
+				minMargin = res.Margin
+			}
+			// Verify legacy Match stays default-only and does not adopt skins
+			// when IncludeSkins is false.
+			if i > 0 {
+				noSkins := opts
+				noSkins.IncludeSkins = false
+				if legacy := m.MatchWithOptions(detail, list, noSkins); legacy.Template == name {
+					t.Fatalf("IncludeSkins=false matched skin template %s", name)
+				}
+			}
+			checked++
+		}
+	}
+	if checked != 92 {
+		t.Fatalf("checked %d portraits, want 92", checked)
+	}
+	t.Logf("fixed-geometry 92-portrait check: min score %.3f (%s), min margin %.3f", minScore, minName, minMargin)
+}
+
+// TestFixedGeometrySelectionCornersBreakCircleBounds confirms that bright
+// yellow-green selection borders entering the card crop corners do not hurt
+// MatchWithOptions, whereas the half-and-half skin mismatch (detail has one
+// skin, list has another skin of the same agent) is conservatively rejected.
+func TestFixedGeometrySelectionCornersAndHalfSkinMismatch(t *testing.T) {
+	m, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	opts := storageTestMatchOptions()
+
+	skin1, ok := AssetImage("IconRoleCircle67_01")
+	if !ok {
+		t.Fatal("AssetImage(IconRoleCircle67_01) failed")
+	}
+	skin2, ok := AssetImage("IconRoleCircle67_02")
+	if !ok {
+		t.Fatal("AssetImage(IconRoleCircle67_02) failed")
+	}
+
+	detail1, list1 := syntheticStorageCrops(skin1, -2.5, true)
+	res := m.MatchWithOptions(detail1, list1, opts)
+	if res.AgentID != 1581 || res.Template != "IconRoleCircle67_01" {
+		t.Fatalf("skin1 with selection corners matched %d (%s): %s", res.AgentID, res.Template, res.Evidence)
+	}
+
+	// Detail shows skin1, list shows skin2 of the SAME agent 1581: single-
+	// template consistency must reject because no single template clears both
+	// sides.
+	_, list2 := syntheticStorageCrops(skin2, 0, true)
+	mixed := m.MatchWithOptions(detail1, list2, opts)
+	if mixed.AgentID != 0 {
+		t.Fatalf("half-and-half same-agent skins matched %d (%s), want unknown: %s",
+			mixed.AgentID, mixed.Template, mixed.Evidence)
+	}
+}
+
+// TestDuplicateHandlingViaBuildMatcher exercises the real buildMatcher
+// construction path for all three duplicate-portrait cases:
+//  1. Two identical skins under the SAME AgentID are not flagged ambiguous.
+//  2. Two identical portraits under DIFFERENT AgentIDs stay in the pool to
+//     veto runner-ups and resolve to unknown ("identical") when matched.
+//  3. A cross-ID collision on one skin does not taint another distinct skin
+//     or default portrait of the same AgentID.
+func TestDuplicateHandlingViaBuildMatcher(t *testing.T) {
+	imgA, ok := AvatarImage(1011)
+	if !ok {
+		t.Fatal("AvatarImage(1011) failed")
+	}
+	imgB, ok := AvatarImage(1191)
+	if !ok {
+		t.Fatal("AvatarImage(1191) failed")
+	}
+	imgC, ok := AvatarImage(1311)
+	if !ok {
+		t.Fatal("AvatarImage(1311) failed")
+	}
+
+	// Convert imgA to RGBA and build a sibling whose outer corner (outside
+	// MaskRadius) differs so we also verify that collision detection hashes
+	// strictly the masked disc.
+	imgARGBA := toRGBA(imgA)
+	imgAOuterDiff := copyWithCornerTint(imgARGBA, color.RGBA{250, 10, 200, 255})
+
+	t.Run("same-id duplicate skins stay matchable", func(t *testing.T) {
+		m, err := buildMatcher([]templateSpec{
+			{id: 1641, name: "def_1641", isSkin: false, img: imgB},
+			{id: 1641, name: "skin_01", isSkin: true, img: imgARGBA},
+			{id: 1641, name: "skin_02", isSkin: true, img: imgAOuterDiff},
+			{id: 1311, name: "def_1311", isSkin: false, img: imgC},
+		})
+		if err != nil {
+			t.Fatalf("buildMatcher: %v", err)
+		}
+		if len(m.crossIDPeers) != 0 {
+			t.Fatalf("same-ID duplicate skins populated crossIDPeers: %v", m.crossIDPeers)
+		}
+		detail, list := syntheticStorageCrops(imgARGBA, 0, true)
+		res := m.MatchWithOptions(detail, list, storageTestMatchOptions())
+		if res.AgentID != 1641 {
+			t.Fatalf("same-ID duplicate skins matched %d, want 1641: %s", res.AgentID, res.Evidence)
+		}
+	})
+
+	t.Run("cross-id duplicate stays in pool and vetoes winner", func(t *testing.T) {
+		m, err := buildMatcher([]templateSpec{
+			{id: 1011, name: "def_1011", isSkin: false, img: imgARGBA},
+			{id: 9999, name: "dup_9999", isSkin: false, img: imgAOuterDiff},
+			{id: 1191, name: "def_1191", isSkin: false, img: imgB},
+			{id: 1311, name: "def_1311", isSkin: false, img: imgC},
+		})
+		if err != nil {
+			t.Fatalf("buildMatcher: %v", err)
+		}
+		if len(m.crossIDPeers) != 2 {
+			t.Fatalf("crossIDPeers = %v, want 2 colliding indices", m.crossIDPeers)
+		}
+		detail, list := syntheticStorageCrops(imgARGBA, 0, false)
+		res := m.MatchWithOptions(detail, list, storageTestMatchOptions())
+		if res.AgentID != 0 || !strings.Contains(res.Evidence, "identical") {
+			t.Fatalf("cross-ID duplicate matched %d (%s), want unknown with identical reason", res.AgentID, res.Evidence)
+		}
+		// Distinct non-colliding agent still matches cleanly.
+		detailB, listB := syntheticStorageCrops(imgB, 0, false)
+		resB := m.MatchWithOptions(detailB, listB, storageTestMatchOptions())
+		if resB.AgentID != 1191 {
+			t.Fatalf("non-colliding agent matched %d, want 1191: %s", resB.AgentID, resB.Evidence)
+		}
+	})
+
+	t.Run("colliding skin does not taint unique skin of same agent", func(t *testing.T) {
+		m, err := buildMatcher([]templateSpec{
+			{id: 1011, name: "def_1011", isSkin: false, img: imgB},
+			{id: 1011, name: "bad_skin_1011", isSkin: true, img: imgARGBA},
+			{id: 9999, name: "dup_9999", isSkin: true, img: imgAOuterDiff},
+			{id: 1311, name: "def_1311", isSkin: false, img: imgC},
+		})
+		if err != nil {
+			t.Fatalf("buildMatcher: %v", err)
+		}
+		// Matching the colliding skin resolves to unknown.
+		detailA, listA := syntheticStorageCrops(imgARGBA, 0, false)
+		if res := m.MatchWithOptions(detailA, listA, storageTestMatchOptions()); res.AgentID != 0 || !strings.Contains(res.Evidence, "identical") {
+			t.Fatalf("colliding skin matched %d (%s), want unknown with identical reason", res.AgentID, res.Evidence)
+		}
+		// Matching agent 1011's unique default portrait still succeeds.
+		detailB, listB := syntheticStorageCrops(imgB, 0, false)
+		if res := m.MatchWithOptions(detailB, listB, storageTestMatchOptions()); res.AgentID != 1011 {
+			t.Fatalf("unique portrait of agent with one colliding skin matched %d, want 1011: %s", res.AgentID, res.Evidence)
+		}
+	})
 }
 
 // TestSyntheticAmbiguityStaysUnknown covers the two ways a guess could be
@@ -138,21 +358,17 @@ func TestSyntheticAmbiguityStaysUnknown(t *testing.T) {
 	if res := m.Match(flatDetail, flatList); res.AgentID != 0 {
 		t.Fatalf("flat crops matched %d, want unknown: %s", res.AgentID, res.Evidence)
 	}
-
-	dupM := &Matcher{
-		assets:     []asset{m.assets[0], {id: 9999, name: "dup", gray: m.assets[0].gray, rgb: m.assets[0].rgb, mean: m.assets[0].mean, norm: m.assets[0].norm}},
-		duplicates: map[int]int{m.assets[0].id: 9999, 9999: m.assets[0].id},
-	}
-	dupDetail, dupList := syntheticCrops(a)
-	if res := dupM.Match(dupDetail, dupList); res.AgentID != 0 || !strings.Contains(res.Evidence, "identical") {
-		t.Fatalf("duplicate portraits matched %d (%s), want unknown with identical reason", res.AgentID, res.Evidence)
+	flatList46 := image.NewRGBA(image.Rect(0, 0, 46, 46))
+	draw.Draw(flatList46, flatList46.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
+	if res := m.MatchWithOptions(flatDetail, flatList46, storageTestMatchOptions()); res.AgentID != 0 {
+		t.Fatalf("flat fixed-geometry crops matched %d, want unknown: %s", res.AgentID, res.Evidence)
 	}
 }
 
-// TestRealFrameIdentityStaysUnknown pins the feasibility result: the one
-// frame whose equipper is independently known (Yixuan 1371) does not
-// match any fairy icon closely enough. The crops are checked in under
-// testdata and come from s2-70-unlocked-equipped/frame-0001.png.
+// TestRealFrameIdentityStaysUnknown pins the feasibility result on the
+// legacy macOS cloud-client sample (s2-70-unlocked-equipped/frame-0001.png,
+// Yixuan 1371 in an alternate outfit whose list crop is clipped): legacy
+// Match stays unknown with low score.
 func TestRealFrameIdentityStaysUnknown(t *testing.T) {
 	detail := loadPNG(t, filepath.Join("testdata", "s2-70-detail-avatar.png"))
 	list := loadPNG(t, filepath.Join("testdata", "s2-70-list-avatar.png"))
@@ -174,7 +390,158 @@ func TestRealFrameIdentityStaysUnknown(t *testing.T) {
 	}
 }
 
-// syntheticCrops builds the real detail/list crop geometry around one
+func sameAgentTemplate(agent zzz.Agent, name string) bool {
+	if agent.Avatar == name {
+		return true
+	}
+	for _, s := range zzz.AgentSkinAvatars(agent.ID) {
+		if s == name {
+			return true
+		}
+	}
+	return false
+}
+
+// TestCoarseToFineMatchesExhaustive verifies that coarse-to-fine candidate
+// pruning preserves exact winner scores, identity verdicts, and close
+// runner-up margins compared to exhaustive evaluation across portraits with
+// edge-column drift.
+func TestCoarseToFineMatchesExhaustive(t *testing.T) {
+	m, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	opts := storageTestMatchOptions()
+	allActive := make([]int, len(m.assets))
+	for i := range m.assets {
+		allActive[i] = i
+	}
+	for i, agent := range zzz.Agents() {
+		if i%4 != 0 {
+			continue
+		}
+		names := append([]string{agent.Avatar}, zzz.AgentSkinAvatars(agent.ID)...)
+		for _, name := range names {
+			img, ok := AssetImage(name)
+			if !ok {
+				t.Fatalf("AssetImage(%q) failed", name)
+			}
+			detail, list := syntheticStorageCrops(img, -2.5, true)
+			dWins, relD := fixedCropWindows(detail, opts.Detail)
+			lWins, relL := fixedCropWindows(list, opts.List)
+			got := m.scoreWindows(dWins, lWins, true)
+			want := m.scoreCandidates(allActive, dWins, lWins, true)
+			relD()
+			relL()
+			if got.AgentID != want.AgentID || got.Template != want.Template ||
+				got.Score != want.Score || got.DetailScore != want.DetailScore || got.ListScore != want.ListScore {
+				t.Fatalf("%s winner mismatch: coarse=%+v exhaustive=%+v", name, got, want)
+			}
+			if want.Margin < MinMargin+0.10 && got.Second != want.Second {
+				t.Fatalf("%s close runner-up mismatch: coarse=%.4f exhaustive=%.4f", name, got.Second, want.Second)
+			}
+			if math.Abs(got.Second-want.Second) > 0.02 {
+				t.Fatalf("%s runner-up drift %.4f > 0.02 (coarse=%.4f exhaustive=%.4f)",
+					name, math.Abs(got.Second-want.Second), got.Second, want.Second)
+			}
+		}
+	}
+}
+
+func BenchmarkMatchWithOptions(b *testing.B) {
+	m, err := New()
+	if err != nil {
+		b.Fatalf("New: %v", err)
+	}
+	skin, ok := AssetImage("IconRoleCircle67_01")
+	if !ok {
+		b.Fatal("AssetImage(IconRoleCircle67_01) failed")
+	}
+	detail, list := syntheticStorageCrops(skin, -2.5, true)
+	opts := storageTestMatchOptions()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := m.MatchWithOptions(detail, list, opts)
+		if res.AgentID != 1581 {
+			b.Fatalf("got %d, want 1581", res.AgentID)
+		}
+	}
+}
+
+func storageTestMatchOptions() MatchOptions {
+	return MatchOptions{
+		Detail: CropGeometry{
+			CenterX:     21.5,
+			CenterY:     21.5,
+			Diameter:    31.0,
+			CenterTolX:  2,
+			CenterTolY:  2,
+			DiameterTol: 2,
+		},
+		List: CropGeometry{
+			CenterX:     23.0,
+			CenterY:     23.0,
+			Diameter:    36.5,
+			CenterTolX:  3,
+			CenterTolY:  2,
+			DiameterTol: 2,
+		},
+		IncludeSkins: true,
+	}
+}
+
+// syntheticStorageCrops renders one embedded portrait into calibrated 1080p
+// Windows drive-storage crop geometry (44x44 detail with 31px disc at
+// (21.5,21.5); 46x46 list with 36.5px disc at (23+shiftX, 23)), optionally
+// painting bright yellow-green selection-border pixels into the list crop's
+// top-right/bottom-right corners as observed on selected cards.
+func syntheticStorageCrops(asset image.Image, listShiftX float64, withSelectionCorners bool) (*image.RGBA, *image.RGBA) {
+	detail := image.NewRGBA(image.Rect(0, 0, 44, 44))
+	list := image.NewRGBA(image.Rect(0, 0, 46, 46))
+	draw.Draw(detail, detail.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
+	draw.Draw(list, list.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
+
+	if withSelectionCorners {
+		sel := color.RGBA{225, 250, 20, 255}
+		for y := 0; y < 10; y++ {
+			for x := 36; x < 46; x++ {
+				list.SetRGBA(x, y, sel)
+			}
+		}
+		for y := 0; y < 46; y++ {
+			for x := 43; x < 46; x++ {
+				list.SetRGBA(x, y, sel)
+			}
+		}
+	}
+
+	// Detail colored disc: 31x31 centered at (21.5, 21.5) -> [6, 37).
+	xdraw.CatmullRom.Scale(detail, image.Rect(6, 6, 37, 37), asset, asset.Bounds(), xdraw.Over, nil)
+	// List colored disc: ~36-37px centered at (23 + listShiftX, 23).
+	lx0 := int(23.0 + listShiftX - 18.0 + 0.5)
+	ly0 := 5
+	xdraw.CatmullRom.Scale(list, image.Rect(lx0, ly0, lx0+36, ly0+36), asset, asset.Bounds(), xdraw.Over, nil)
+
+	degrade(detail)
+	degrade(list)
+	return detail, list
+}
+
+func copyWithCornerTint(src image.Image, c color.RGBA) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Copy(dst, image.Point{}, src, b, xdraw.Src, nil)
+	for y := 0; y < 6; y++ {
+		for x := 0; x < 6; x++ {
+			dst.SetRGBA(x, y, c)
+		}
+	}
+	return dst
+}
+
+// syntheticCrops builds the legacy detail/list crop geometry around one
 // embedded avatar and degrades it deterministically. The detail crop is
 // 44x44 with the avatar at (3,4)-(36,37); the list crop is 32x32 with the
 // avatar at (1,1)-(31,31).

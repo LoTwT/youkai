@@ -891,3 +891,49 @@ func TestParseDetailLevelZeroThreeSubstats(t *testing.T) {
 		t.Fatalf("main stat = %+v", rec.MainStat)
 	}
 }
+
+func TestAgentSkinAvatarsCatalog(t *testing.T) {
+	seen := make(map[string]int)
+	agentsWithSkins := 0
+	totalSkins := 0
+	for _, agent := range Agents() {
+		skins := AgentSkinAvatars(agent.ID)
+		if len(skins) == 0 {
+			continue
+		}
+		agentsWithSkins++
+		totalSkins += len(skins)
+		for _, s := range skins {
+			if s == "" || s == agent.Avatar {
+				t.Fatalf("agent %d invalid skin avatar %q", agent.ID, s)
+			}
+			if prev, dup := seen[s]; dup {
+				t.Fatalf("skin %q listed for both %d and %d", s, prev, agent.ID)
+			}
+			seen[s] = agent.ID
+		}
+	}
+	if agentsWithSkins != 21 || totalSkins != 27 {
+		t.Fatalf("skin catalog = %d skins across %d agents, want 27 across 21", totalSkins, agentsWithSkins)
+	}
+	for id := range agentSkinAvatars {
+		if _, ok := LookupAgentByID(id); !ok {
+			t.Fatalf("agentSkinAvatars references unknown agent id %d", id)
+		}
+	}
+	// Upstream-absent skins (1601_01 Sunbringer, 1661_01 Robin) stay omitted.
+	for _, omitted := range []int{1601, 1661} {
+		if got := AgentSkinAvatars(omitted); got != nil {
+			t.Fatalf("AgentSkinAvatars(%d) = %v, want nil", omitted, got)
+		}
+	}
+	// Returned slice must be a defensive copy.
+	copySkins := AgentSkinAvatars(1581)
+	if len(copySkins) != 3 {
+		t.Fatalf("AgentSkinAvatars(1581) = %v, want 3 skins", copySkins)
+	}
+	copySkins[0] = "mutated"
+	if got := AgentSkinAvatars(1581); got[0] == "mutated" {
+		t.Fatal("AgentSkinAvatars returned aliased backing slice")
+	}
+}

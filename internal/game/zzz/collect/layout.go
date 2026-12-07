@@ -85,6 +85,31 @@ func (l Layout) contextLines(slot int) []LineRegion {
 	return out
 }
 
+// AvatarDiscGeometry describes the calibrated colored portrait disc
+// inside an avatar probe region so the identity matcher can evaluate
+// bounded fixed-geometry windows without relying on crop-wide brightness
+// bounds. On Layout, DetailAvatarDisc uses absolute frame coordinates
+// and CellAvatarDisc uses coordinates relative to the slot center. On
+// Observation.AvatarMatch, both sides use absolute frame coordinates and
+// the application projection converts them to crop-local coordinates.
+type AvatarDiscGeometry struct {
+	CenterX     float64
+	CenterY     float64
+	Diameter    float64
+	CenterTolX  int
+	CenterTolY  int
+	DiameterTol int
+}
+
+// AvatarMatchSpec carries the optional calibrated avatar-disc geometry
+// and template scope for one admitted observation. A nil spec keeps the
+// legacy default-portrait circle-bounds matcher.
+type AvatarMatchSpec struct {
+	Detail       AvatarDiscGeometry
+	List         AvatarDiscGeometry
+	IncludeSkins bool
+}
+
 // ColorProbe is one small region classified by its mean color: the colors
 // name the calibrated tiers (for example "clear"/"active" on the funnel
 // and "closed"/"open" on the panel probes) and Tol is the per-channel
@@ -210,10 +235,20 @@ type Layout struct {
 	// QualityBadge is the rarity badge next to the level line. Only S is
 	// calibrated; every sample of the macOS cloud client was S.
 	QualityBadge image.Rectangle
-	// DetailAvatar is the equipped-agent avatar immediately right of the
-	// level line. Its presence is the primary equipment evidence; the
-	// list cell's top-right avatar confirms it.
+	// DetailAvatar is the equipped-agent avatar on the detail pane
+	// (right of the level line on the old warehouse, right of the
+	// independent slot badge on drive storage). Its presence is the
+	// primary equipment evidence; the list cell's top-right avatar confirms
+	// it.
 	DetailAvatar image.Rectangle
+	// DetailAvatarDisc and CellAvatarDisc are optional calibrated colored
+	// portrait disc geometries (frame-absolute for DetailAvatarDisc,
+	// slot-center-relative for CellAvatarDisc). When both are set on a
+	// calibrated drive-storage layout, observations carry an
+	// AvatarMatchSpec so the identity matcher uses bounded fixed-geometry
+	// alignment and skin templates.
+	DetailAvatarDisc *AvatarDiscGeometry
+	CellAvatarDisc   *AvatarDiscGeometry
 	// TopManagement is the lock/state indicator immediately left of the
 	// detail page's dismantle control. It confirms the list badge's
 	// locked/not-locked dimension; the icon cannot distinguish discarded
@@ -579,6 +614,27 @@ func (l Layout) ManagementRect(i int) image.Rectangle {
 // AvatarRect is slot i's equipped-agent avatar probe in frame pixels.
 func (l Layout) AvatarRect(i int) image.Rectangle {
 	return l.Cell.Avatar.Add(slotCenterOf(l.Slots[i]))
+}
+
+// AvatarMatchSpecFor returns the calibrated avatar-matching geometry in
+// frame pixels for slot i, or nil when this layout uses the legacy
+// default-portrait circle-bounds matcher.
+func (l Layout) AvatarMatchSpecFor(slot int) *AvatarMatchSpec {
+	if l.Page != PageDriveStorage || l.DetailAvatarDisc == nil || l.CellAvatarDisc == nil {
+		return nil
+	}
+	if slot < 0 || slot >= len(l.Slots) {
+		return nil
+	}
+	c := slotCenterOf(l.Slots[slot])
+	listDisc := *l.CellAvatarDisc
+	listDisc.CenterX += float64(c.X)
+	listDisc.CenterY += float64(c.Y)
+	return &AvatarMatchSpec{
+		Detail:       *l.DetailAvatarDisc,
+		List:         listDisc,
+		IncludeSkins: true,
+	}
 }
 
 // CardPositionRect is slot i's card-badge search window in frame pixels.

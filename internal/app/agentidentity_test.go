@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/draw"
@@ -177,4 +178,84 @@ func drawAvatar(frame *image.RGBA, region image.Rectangle, asset image.Image) {
 		return
 	}
 	xdraw.CatmullRom.Scale(frame, region.Inset(1), asset, asset.Bounds(), xdraw.Over, nil)
+}
+
+// TestProjectDiscObservationStorageFixedGeometryAndJSONOmit drives the
+// Windows 1080p drive-storage path end to end: frame-pixel AvatarMatchSpec
+// disc coordinates are converted into crop-local coordinates, a skin
+// portrait (1581 IconRoleCircle67_01) is identified despite bright
+// yellow-green selection-border corners and edge-column horizontal drift,
+// and AvatarMatch is omitted from marshaled JSON.
+func TestProjectDiscObservationStorageFixedGeometryAndJSONOmit(t *testing.T) {
+	layout := collect.StorageLayout()
+	skin, ok := agentavatars.AssetImage("IconRoleCircle67_01")
+	if !ok {
+		t.Fatal("AssetImage(IconRoleCircle67_01) failed")
+	}
+	// Slot 8 is Row 1 Col 9 (rightmost edge column, where measured card disc
+	// sits ~2px left of nominal CellAvatarDisc center).
+	const slot = 8
+	spec := layout.AvatarMatchSpecFor(slot)
+	if spec == nil {
+		t.Fatal("StorageLayout().AvatarMatchSpecFor(8) = nil")
+	}
+
+	frame := image.NewRGBA(layout.Content)
+	draw.Draw(frame, frame.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
+
+	// Paint yellow-green selection border into the card avatar crop's top-right
+	// and right edges to verify fixed-geometry matching ignores corners.
+	listRect := layout.AvatarRect(slot)
+	sel := color.RGBA{225, 250, 20, 255}
+	for y := listRect.Min.Y; y < listRect.Min.Y+10; y++ {
+		for x := listRect.Max.X - 10; x < listRect.Max.X; x++ {
+			frame.SetRGBA(x, y, sel)
+		}
+	}
+	for y := listRect.Min.Y; y < listRect.Max.Y; y++ {
+		for x := listRect.Max.X - 3; x < listRect.Max.X; x++ {
+			frame.SetRGBA(x, y, sel)
+		}
+	}
+
+	// Draw 31x31 detail disc centered at (1477.5, 336.5) -> [1462, 1493) x [321, 352).
+	xdraw.CatmullRom.Scale(frame, image.Rect(1462, 321, 1493, 352), skin, skin.Bounds(), xdraw.Over, nil)
+	// Draw 36x36 list disc shifted -2px left of spec.List.CenterX.
+	lx0 := int(spec.List.CenterX - 2.0 - 18.0 + 0.5)
+	ly0 := int(spec.List.CenterY - 18.0 + 0.5)
+	xdraw.CatmullRom.Scale(frame, image.Rect(lx0, ly0, lx0+36, ly0+36), skin, skin.Bounds(), xdraw.Over, nil)
+
+	obs := collect.Observation{
+		Image:              frame,
+		Content:            layout.Content,
+		FrameID:            42,
+		Quality:            collect.QualityS,
+		ManagementState:    string(collect.ManagementNone),
+		EquippedState:      collect.EquippedStateEquipped,
+		ManagementEvidence: "list badge none",
+		EquippedEvidence:   "detail and list avatars present",
+		Context:            avatarContext(layout, slot),
+		AvatarMatch:        spec,
+	}
+
+	// Verify AvatarMatch is never emitted into serialized Observation JSON.
+	raw, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatalf("marshal collect.Observation: %v", err)
+	}
+	if strings.Contains(string(raw), "AvatarMatch") || strings.Contains(string(raw), "IncludeSkins") {
+		t.Fatalf("collect.Observation JSON leaked AvatarMatch: %s", raw)
+	}
+
+	projected, err := ProjectDiscObservation(obs)
+	if err != nil {
+		t.Fatalf("ProjectDiscObservation: %v", err)
+	}
+	appObs := projected.(Observation)
+	if appObs.AgentID != 1581 {
+		t.Fatalf("agentId = %d, want 1581 (%s)", appObs.AgentID, appObs.AgentIDEvidence)
+	}
+	if !strings.Contains(appObs.AgentIDEvidence, "IconRoleCircle67_01") {
+		t.Fatalf("evidence did not record matched skin template: %s", appObs.AgentIDEvidence)
+	}
 }

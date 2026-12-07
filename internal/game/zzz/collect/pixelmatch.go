@@ -350,11 +350,15 @@ func (m *PixelMatcher) managementState(img *image.RGBA, r image.Rectangle) Manag
 // either answer.
 func (m *PixelMatcher) avatarState(img *image.RGBA, r image.Rectangle) AvatarState {
 	c := rectCenter(r)
+	// Ring and core probes only inspect pixels within radius 15 (d2 <= 225)
+	// of the ROI center; clamping the loop avoids scanning outer padding on
+	// wider avatar crops without changing any pixel verdict.
+	scan := r.Intersect(image.Rect(c.X-15, c.Y-15, c.X+16, c.Y+16))
 	var sectors [8]int
 	ring := 0
 	coreN, coreSum, coreMin, coreMax := 0, 0, 255, 0
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X; x < r.Max.X; x++ {
+	for y := scan.Min.Y; y < scan.Max.Y; y++ {
+		for x := scan.Min.X; x < scan.Max.X; x++ {
 			i := img.PixOffset(x, y)
 			red, green, blue := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
 			dx, dy := x-c.X, y-c.Y

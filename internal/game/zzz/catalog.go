@@ -246,11 +246,53 @@ func LookupAgentByKey(key string) (Agent, bool) {
 	return a, ok
 }
 
+// agentSkinAvatars maps fairy numeric agent ids to optional alternate-outfit
+// circular avatar base names available in Nanoka 3.4 (27 portraits across 21
+// agents). Alternate skins whose IconRoleCircle asset is absent upstream
+// (currently 1601_01 Sunbringer and 1661_01 Robin) are intentionally omitted
+// so those outfits resolve to unknown rather than guessing.
+var agentSkinAvatars = map[int][]string{
+	1031: {"IconRoleCircle12_01"},
+	1091: {"IconRoleCircle13_01"},
+	1151: {"IconRoleCircle27_01"},
+	1191: {"IconRoleCircle21_01"},
+	1261: {"IconRoleCircle24_01"},
+	1311: {"IconRoleCircle36_01"},
+	1331: {"IconRoleCircle41_01"},
+	1371: {"IconRoleCircle44_01"},
+	1401: {"IconRoleCircle46_01"},
+	1411: {"IconRoleCircle47_01"},
+	1421: {"IconRoleCircle45_01"},
+	1431: {"IconRoleCircle55_01"},
+	1441: {"IconRoleCircle51_01"},
+	1491: {"IconRoleCircle58_01", "IconRoleCircle58_02"},
+	1501: {"IconRoleCircle57_01", "IconRoleCircle57_02"},
+	1511: {"IconRoleCircle59_01", "IconRoleCircle59_02"},
+	1561: {"IconRoleCircle64_01"},
+	1581: {"IconRoleCircle67_01", "IconRoleCircle67_02", "IconRoleCircle67_03"},
+	1591: {"IconRoleCircle66_01"},
+	1631: {"IconRoleCircle1631_01"},
+	1641: {"IconRoleCircle1641_01", "IconRoleCircle1641_02"},
+}
+
 // Agents returns a copy of the complete agent table in fairy source-id
 // order. The avatar matcher uses it to bind embedded icons to ids without
 // duplicating the catalog.
 func Agents() []Agent {
 	out := make([]Agent, len(agents))
 	copy(out, agents)
+	return out
+}
+
+// AgentSkinAvatars returns a copy of the optional alternate-outfit circular
+// avatar base names for a fairy numeric agent id, or nil when none are
+// embedded.
+func AgentSkinAvatars(id int) []string {
+	skins := agentSkinAvatars[id]
+	if len(skins) == 0 {
+		return nil
+	}
+	out := make([]string, len(skins))
+	copy(out, skins)
 	return out
 }

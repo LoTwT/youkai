@@ -1,22 +1,22 @@
 // Package agentavatars identifies the equipper of a drive disc from the
-// game's circular agent avatars. All 65 Nanoka 3.4 catalog agents carry
-// an embedded IconRoleCircle image so matching never touches the network.
+// game's circular agent avatars. All 65 Nanoka 3.4 catalog agents carry an
+// embedded default IconRoleCircle image, plus 27 available alternate-outfit
+// (skin) circular portraits (92 embedded WebP assets total), so matching
+// never touches the network.
 //
-// The matcher is deliberately conservative. It compares the detail-pane
-// avatar (the primary evidence) and the list cell's top-right avatar (the
-// confirmation) against every embedded image, accepts only a clear
-// top-1 with a margin over the runner-up, and reports no id otherwise.
-// If two upstream images ever normalize to identical samples, they are
-// marked ambiguous and always resolve to unknown.
+// The matcher is deliberately conservative. It scores each candidate
+// template against both the detail-pane avatar (primary evidence) and the
+// list cell's top-right avatar (confirmation), aggregates per fairy
+// AgentID by taking that agent's best single-template combined score, and
+// accepts only a clear top-1 AgentID with a margin over the runner-up
+// distinct AgentID. If two templates belonging to different agents ever
+// normalize to identical masked pixels, both remain in the scoring pool to
+// veto false winners and resolve to unknown when they win.
 //
-// Real-frame status is documented in README.md: on the checked-in real
-// frame with an independently known equipper (s2-70-unlocked-equipped,
-// Yixuan 1371) no embedded default portrait reaches the acceptance
-// threshold, so that sample resolves to unknown (agentId=null).
-// Match is wired into observation projection whenever equipment presence
-// is confirmed, while drive-storage automatic equipper identification has
-// not yet been field-verified. The synthetic tests prove the matching
-// machinery itself is sound.
+// Legacy Match(detail, list) keeps default-only portraits and crop-wide
+// circleBounds alignment for backward compatibility with older pages.
+// MatchWithOptions accepts calibrated fixed-geometry disc coordinates and
+// enables skin templates for the 1080p Windows drive-storage page.
 package agentavatars
 
 import (
@@ -40,41 +40,93 @@ import (
 var embedded embed.FS
 
 // Matching normalization and acceptance thresholds. Both avatars are
-// reduced to a 32x32 grayscale/RGB sample; a circular mask of radius 13
-// excludes the game's outer ring and the transparent corners of the
-// source image. A ±1-pixel alignment search absorbs the one-pixel jitter
-// of the crop's brightness-based circle detection.
+// sampled on a 32x32 grid restricted to a circular mask of radius 13,
+// excluding the game's outer border and transparent corners.
 const (
-	// MatchSize is the square both avatars and every embedded image are
-	// normalized to.
+	// MatchSize is the square grid both avatars and every embedded template
+	// are normalized to.
 	MatchSize = 32
 	// MaskRadius is the radius of the compared disc inside MatchSize.
 	MaskRadius = 13.0
 	// MinScore is the lowest combined detail/list correlation accepted as
-	// a reliable identity. Measured synthetic matches (asset scaled into
-	// the real crop geometry with ±3-level noise) score at least 0.979;
-	// the known real frame's best candidate scores 0.457.
+	// a reliable identity.
 	MinScore = 0.90
-	// MinMargin is the required gap between the best and second-best
-	// combined scores. Synthetic matches keep a gap of at least 0.19;
-	// the known real frame's gap is 0.013.
+	// MinMargin is the required gap between the best AgentID and the
+	// runner-up distinct AgentID.
 	MinMargin = 0.08
 	// MinSideScore requires both the detail and the list avatar to carry
 	// their own evidence, not just the average.
 	MinSideScore = 0.88
-	// alignRadius is the integer pixel search around the detected circle.
+	// alignRadius is the integer pixel search around the detected circle in
+	// legacy circleBounds mode.
 	alignRadius = 1
 	// assetDir is the embedded resource directory.
 	assetDir = "assets"
-	// assetSize is the native size of every fairy IconRoleCircle image.
+	// assetSize is the native size of every IconRoleCircle image.
 	assetSize = 142
+	// maxFixedTol caps caller-supplied fixed-geometry search radii so a bad
+	// call cannot trigger an unbounded window sweep.
+	maxFixedTol = 6
 )
+
+// maskPoints holds the (x, y) pixel coordinates inside MaskRadius on the
+// MatchSize x MatchSize grid, plus normalized [-1, 1] disc offsets for
+// direct bilinear sampling.
+var (
+	maskPoints []image.Point
+	maskNormX  []float64
+	maskNormY  []float64
+)
+
+func init() {
+	for y := 0; y < MatchSize; y++ {
+		ny := (float64(y) + 0.5 - float64(MatchSize)/2) / (float64(MatchSize) / 2)
+		for x := 0; x < MatchSize; x++ {
+			if !maskPixel(x, y) {
+				continue
+			}
+			nx := (float64(x) + 0.5 - float64(MatchSize)/2) / (float64(MatchSize) / 2)
+			maskPoints = append(maskPoints, image.Pt(x, y))
+			maskNormX = append(maskNormX, nx)
+			maskNormY = append(maskNormY, ny)
+		}
+	}
+}
+
+// CropGeometry describes the calibrated colored portrait disc inside one
+// avatar crop, in crop-local pixel coordinates relative to the crop's
+// top-left corner, together with bounded search tolerances.
+type CropGeometry struct {
+	CenterX     float64
+	CenterY     float64
+	Diameter    float64
+	CenterTolX  int
+	CenterTolY  int
+	DiameterTol int
+}
+
+// valid reports whether g specifies a usable positive portrait disc.
+func (g CropGeometry) valid() bool {
+	return g.Diameter >= 8 &&
+		g.CenterTolX >= 0 && g.CenterTolX <= maxFixedTol &&
+		g.CenterTolY >= 0 && g.CenterTolY <= maxFixedTol &&
+		g.DiameterTol >= 0 && g.DiameterTol <= maxFixedTol
+}
+
+// MatchOptions configures fixed-geometry disc matching and skin-template
+// participation. Both Detail and List geometries must be valid.
+type MatchOptions struct {
+	Detail       CropGeometry
+	List         CropGeometry
+	IncludeSkins bool
+}
 
 // Result is one deterministic identity verdict. AgentID is 0 whenever the
 // evidence is absent, ambiguous or below threshold; callers must write a
 // null agentId in that case and never substitute a runner-up.
 type Result struct {
 	AgentID     int
+	Template    string
 	Score       float64
 	DetailScore float64
 	ListScore   float64
@@ -83,151 +135,379 @@ type Result struct {
 	Evidence    string
 }
 
-// Matcher holds the normalized embedded assets. It is immutable after
+// Matcher holds the normalized embedded templates. It is immutable after
 // construction and safe for concurrent use.
 type Matcher struct {
-	assets     []asset
-	duplicates map[int]int
+	assets       []asset
+	defaultCount int
+	// crossIDPeers maps a template index to indices of other templates that
+	// share identical masked normalized pixels under a different AgentID.
+	// Same-AgentID duplicate skins are intentionally excluded.
+	crossIDPeers map[int][]int
 }
 
-// asset is one embedded avatar reduced to the comparison grid.
+// templateSpec describes one raw portrait image to normalize into a Matcher.
+type templateSpec struct {
+	id     int
+	name   string
+	isSkin bool
+	img    image.Image
+}
+
+// asset is one embedded template reduced to four zero-mean, unit-L2-norm
+// masked channel vectors (gray, R, G, B) packed contiguously into packed
+// (length 4*len(maskPoints)). Any flat/invalid channel is zero-filled so
+// exact 4-channel mean NCC is a single branchless dot product divided by 4.
 type asset struct {
-	id   int
-	name string
-	gray []float32
-	rgb  [3][]float32
-	// mean and norm are precomputed over the circular mask.
-	mean [4]float64
-	norm [4]float64
+	id     int
+	name   string
+	isSkin bool
+	packed []float32
+	sig    [32]byte
 }
 
-// scored is one candidate's correlation evidence.
-type scored struct {
+// windowVec is one precomputed candidate crop window (either a ±1 legacy
+// shift or one fixed-geometry (cx, cy, diameter) sample) packed in the same
+// 4*len(maskPoints) contiguous layout as asset.packed.
+type windowVec struct {
+	packed []float32
+	coarse bool
+}
+
+type scoredTemplate struct {
+	idx      int
 	id       int
+	name     string
 	detail   float64
 	list     float64
 	combined float64
 }
 
-// New loads and normalizes every embedded avatar. It fails when an
-// embedded file is missing or cannot be decoded, because that would make
-// the matcher silently incomplete.
+// New loads and normalizes every embedded default and skin avatar. It fails
+// when a catalog default or listed skin file is missing, unreadable, or has
+// the wrong dimensions, because that would make the matcher silently
+// incomplete.
 func New() (*Matcher, error) {
-	m := &Matcher{duplicates: make(map[int]int)}
-	seen := make(map[[32]byte]int)
-	for _, agent := range zzz.Agents() {
+	agents := zzz.Agents()
+	specs := make([]templateSpec, 0, len(agents))
+	defaultCount := 0
+	for _, agent := range agents {
 		if agent.Avatar == "" {
-			continue
+			return nil, fmt.Errorf("agentavatars: agent %d (%s) has no default avatar", agent.ID, agent.Name)
 		}
-		data, err := embedded.ReadFile(assetDir + "/" + agent.Avatar + ".webp")
-		if err != nil {
-			return nil, fmt.Errorf("agentavatars: read %s for agent %d: %w", agent.Avatar, agent.ID, err)
-		}
-		src, err := webp.Decode(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("agentavatars: decode %s for agent %d: %w", agent.Avatar, agent.ID, err)
-		}
-		if src.Bounds().Dx() != assetSize || src.Bounds().Dy() != assetSize {
-			return nil, fmt.Errorf("agentavatars: %s is %v, want %dx%d", agent.Avatar, src.Bounds(), assetSize, assetSize)
-		}
-		a, err := normalizeAsset(agent.ID, agent.Avatar, src)
+		img, err := decodeEmbedded(agent.Avatar, agent.ID)
 		if err != nil {
 			return nil, err
 		}
+		specs = append(specs, templateSpec{id: agent.ID, name: agent.Avatar, img: img})
+		defaultCount++
+		for _, skin := range zzz.AgentSkinAvatars(agent.ID) {
+			skinImg, err := decodeEmbedded(skin, agent.ID)
+			if err != nil {
+				return nil, err
+			}
+			specs = append(specs, templateSpec{id: agent.ID, name: skin, isSkin: true, img: skinImg})
+		}
+	}
+	if defaultCount != len(agents) {
+		return nil, fmt.Errorf("agentavatars: %d default avatars, want %d", defaultCount, len(agents))
+	}
+	return buildMatcher(specs)
+}
+
+func decodeEmbedded(name string, agentID int) (image.Image, error) {
+	data, err := embedded.ReadFile(assetDir + "/" + name + ".webp")
+	if err != nil {
+		return nil, fmt.Errorf("agentavatars: read %s for agent %d: %w", name, agentID, err)
+	}
+	src, err := webp.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("agentavatars: decode %s for agent %d: %w", name, agentID, err)
+	}
+	if src.Bounds().Dx() != assetSize || src.Bounds().Dy() != assetSize {
+		return nil, fmt.Errorf("agentavatars: %s is %v, want %dx%d", name, src.Bounds(), assetSize, assetSize)
+	}
+	return src, nil
+}
+
+// buildMatcher normalizes a slice of portrait templates and indexes any
+// cross-AgentID masked-pixel collisions. Colliding templates stay in
+// m.assets so they continue participating in scoring and can veto false
+// winners.
+func buildMatcher(specs []templateSpec) (*Matcher, error) {
+	m := &Matcher{
+		assets:       make([]asset, 0, len(specs)),
+		crossIDPeers: make(map[int][]int),
+	}
+	bySig := make(map[[32]byte][]int, len(specs))
+	for _, spec := range specs {
+		a, err := normalizeAsset(spec.id, spec.name, spec.isSkin, spec.img)
+		if err != nil {
+			return nil, err
+		}
+		idx := len(m.assets)
 		m.assets = append(m.assets, a)
-		sum := sha256.Sum256(a.bytes())
-		if previous, ok := seen[sum]; ok {
-			m.duplicates[agent.ID] = previous
-			m.duplicates[previous] = agent.ID
+		if !spec.isSkin {
+			m.defaultCount++
+		}
+		bySig[a.sig] = append(bySig[a.sig], idx)
+	}
+	for _, group := range bySig {
+		if len(group) < 2 {
 			continue
 		}
-		seen[sum] = agent.ID
-	}
-	want := len(zzz.Agents())
-	if len(m.assets) != want {
-		return nil, fmt.Errorf("agentavatars: %d embedded avatars, want %d", len(m.assets), want)
+		for _, i := range group {
+			for _, j := range group {
+				if i != j && m.assets[i].id != m.assets[j].id {
+					m.crossIDPeers[i] = append(m.crossIDPeers[i], j)
+				}
+			}
+		}
 	}
 	return m, nil
 }
 
-// Match identifies the equipper from the detail and list avatar crops.
-// Both crops are required: the detail avatar is primary evidence and the
-// list avatar confirms it. A nil, unreadable or ambiguous pair returns
-// AgentID 0 with the evidence in Result.Evidence.
+// Match identifies the equipper from the detail and list avatar crops using
+// legacy default-portrait-only matching and crop-wide circleBounds
+// alignment. Both crops are required.
 func (m *Matcher) Match(detail, list image.Image) Result {
 	if m == nil || len(m.assets) == 0 {
 		return Result{Evidence: "agent avatar match unavailable: the matcher carries no assets"}
 	}
-	ds, ok := normalizeCrop(detail)
+	detailWins, ok := legacyCropWindows(detail)
 	if !ok {
 		return Result{Evidence: "agent avatar match unavailable: the detail avatar crop is unusable"}
 	}
-	ls, ok := normalizeCrop(list)
+	listWins, ok := legacyCropWindows(list)
 	if !ok {
 		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
 	}
+	return m.scoreWindows(detailWins, listWins, false)
+}
 
-	scores := make([]scored, 0, len(m.assets))
-	for _, a := range m.assets {
-		dsScore := a.score(ds)
-		lsScore := a.score(ls)
-		scores = append(scores, scored{
-			id:       a.id,
-			detail:   dsScore,
-			list:     lsScore,
-			combined: (dsScore + lsScore) / 2,
-		})
+// MatchWithOptions identifies the equipper using calibrated crop-local disc
+// geometries and optional skin templates. Unlike legacy Match, it evaluates
+// bounded fixed-geometry windows directly on the crops without crop-wide
+// circleBounds detection or a secondary ±1 post-normalization search.
+func (m *Matcher) MatchWithOptions(detail, list image.Image, opts MatchOptions) Result {
+	if m == nil || len(m.assets) == 0 {
+		return Result{Evidence: "agent avatar match unavailable: the matcher carries no assets"}
 	}
-	sort.Slice(scores, func(i, j int) bool {
-		if scores[i].combined != scores[j].combined {
-			return scores[i].combined > scores[j].combined
+	if !opts.Detail.valid() {
+		return Result{Evidence: "agent avatar match unavailable: invalid detail avatar geometry"}
+	}
+	if !opts.List.valid() {
+		return Result{Evidence: "agent avatar match unavailable: invalid list avatar geometry"}
+	}
+	detailRGBA := toRGBA(detail)
+	if detailRGBA == nil {
+		return Result{Evidence: "agent avatar match unavailable: the detail avatar crop is unusable"}
+	}
+	listRGBA := toRGBA(list)
+	if listRGBA == nil {
+		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
+	}
+	detailWins, releaseDetail := fixedCropWindows(detailRGBA, opts.Detail)
+	if releaseDetail != nil {
+		defer releaseDetail()
+	}
+	if len(detailWins) == 0 {
+		return Result{Evidence: "agent avatar match unavailable: the detail avatar crop is unusable"}
+	}
+	listWins, releaseList := fixedCropWindows(listRGBA, opts.List)
+	if releaseList != nil {
+		defer releaseList()
+	}
+	if len(listWins) == 0 {
+		return Result{Evidence: "agent avatar match unavailable: the list avatar crop is unusable"}
+	}
+	return m.scoreWindows(detailWins, listWins, opts.IncludeSkins)
+}
+
+func (m *Matcher) scoreWindows(detailWins, listWins []windowVec, includeSkins bool) Result {
+	active := make([]int, 0, len(m.assets))
+	for i := range m.assets {
+		if !includeSkins && m.assets[i].isSkin {
+			continue
 		}
-		return scores[i].id < scores[j].id
+		active = append(active, i)
+	}
+	if len(active) == 0 {
+		return Result{Evidence: "agent avatar match unavailable: no active templates"}
+	}
+
+	candidates := m.selectCandidates(active, detailWins, listWins, includeSkins)
+	return m.scoreCandidates(candidates, detailWins, listWins, includeSkins)
+}
+
+// selectCandidates narrows large fixed-geometry window banks via a coarse
+// pass over stride-2 windows before running the full fine grid on the
+// finalists. Small window banks (such as legacy 9-window Match) skip
+// pruning and evaluate every active template directly.
+func (m *Matcher) selectCandidates(active []int, detailWins, listWins []windowVec, includeSkins bool) []int {
+	const shortlistK = 16
+	if len(active) <= shortlistK || (len(detailWins) <= 27 && len(listWins) <= 27) {
+		return active
+	}
+	coarseDetail := filterCoarse(detailWins)
+	coarseList := filterCoarse(listWins)
+	if len(coarseDetail) == 0 || len(coarseList) == 0 {
+		return active
+	}
+
+	type coarseScore struct {
+		idx      int
+		detail   float64
+		list     float64
+		combined float64
+	}
+	scores := make([]coarseScore, len(active))
+	for i, idx := range active {
+		a := &m.assets[idx]
+		ds := a.bestScore(coarseDetail)
+		ls := a.bestScore(coarseList)
+		scores[i] = coarseScore{idx: idx, detail: ds, list: ls, combined: (ds + ls) / 2}
+	}
+
+	picked := make(map[int]bool, shortlistK*3)
+	addTop := func(less func(i, j int) bool) {
+		sort.Slice(scores, less)
+		limit := minInt(shortlistK, len(scores))
+		for i := 0; i < limit; i++ {
+			idx := scores[i].idx
+			picked[idx] = true
+			for _, peer := range m.crossIDPeers[idx] {
+				if includeSkins || !m.assets[peer].isSkin {
+					picked[peer] = true
+				}
+			}
+		}
+	}
+	addTop(func(i, j int) bool { return scores[i].combined > scores[j].combined })
+	addTop(func(i, j int) bool { return scores[i].detail > scores[j].detail })
+	addTop(func(i, j int) bool { return scores[i].list > scores[j].list })
+
+	finalists := make([]int, 0, len(picked))
+	for _, idx := range active {
+		if picked[idx] {
+			finalists = append(finalists, idx)
+		}
+	}
+	return finalists
+}
+
+func filterCoarse(wins []windowVec) []windowVec {
+	out := make([]windowVec, 0, 24)
+	for _, w := range wins {
+		if w.coarse {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (m *Matcher) scoreCandidates(candidates []int, detailWins, listWins []windowVec, includeSkins bool) Result {
+	// Score every candidate template against both precomputed window banks.
+	detailBestID, detailBestScore := 0, -2.0
+	listBestID, listBestScore := 0, -2.0
+	bestByID := make(map[int]scoredTemplate, len(candidates))
+
+	for _, idx := range candidates {
+		a := &m.assets[idx]
+		ds := a.bestScore(detailWins)
+		ls := a.bestScore(listWins)
+		st := scoredTemplate{
+			idx:      idx,
+			id:       a.id,
+			name:     a.name,
+			detail:   ds,
+			list:     ls,
+			combined: (ds + ls) / 2,
+		}
+		if ds > detailBestScore || (ds == detailBestScore && a.id < detailBestID) {
+			detailBestScore, detailBestID = ds, a.id
+		}
+		if ls > listBestScore || (ls == listBestScore && a.id < listBestID) {
+			listBestScore, listBestID = ls, a.id
+		}
+		if prev, ok := bestByID[a.id]; !ok || st.combined > prev.combined || (st.combined == prev.combined && st.idx < prev.idx) {
+			bestByID[a.id] = st
+		}
+	}
+
+	ranked := make([]scoredTemplate, 0, len(bestByID))
+	for _, st := range bestByID {
+		ranked = append(ranked, st)
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].combined != ranked[j].combined {
+			return ranked[i].combined > ranked[j].combined
+		}
+		return ranked[i].id < ranked[j].id
 	})
-	top := scores[0]
-	second := scored{}
-	if len(scores) > 1 {
-		second = scores[1]
+
+	top := ranked[0]
+	var second scoredTemplate
+	if len(ranked) > 1 {
+		second = ranked[1]
 	}
 	res := Result{
+		Template:    top.name,
 		Score:       top.combined,
 		DetailScore: top.detail,
 		ListScore:   top.list,
 		Second:      second.combined,
 		Margin:      top.combined - second.combined,
 	}
-	if pair, ok := m.duplicates[top.id]; ok {
+
+	if peerID, ambiguous := m.activeCrossIDCollision(top.idx, includeSkins); ambiguous {
 		res.Evidence = fmt.Sprintf(
-			"agent avatar match unavailable: agents %d and %d embed identical portraits (both score %.3f), so the identity is ambiguous",
-			top.id, pair, top.combined)
+			"agent avatar match unavailable: agents %d and %d embed identical portraits (template %s, score %.3f), so the identity is ambiguous",
+			top.id, peerID, top.name, top.combined)
 		return res
 	}
-	detailBest := bestID(scores, func(s scored) float64 { return s.detail })
-	listBest := bestID(scores, func(s scored) float64 { return s.list })
+
 	reason := ""
 	switch {
 	case top.combined < MinScore:
-		reason = fmt.Sprintf("the best candidate %d scores %.3f < %.3f", top.id, top.combined, MinScore)
+		reason = fmt.Sprintf("the best candidate %d (%s) scores %.3f < %.3f", top.id, top.name, top.combined, MinScore)
 	case top.detail < MinSideScore || top.list < MinSideScore:
-		reason = fmt.Sprintf("candidate %d's detail/list scores %.3f/%.3f are below %.3f",
-			top.id, top.detail, top.list, MinSideScore)
-	case detailBest != top.id || listBest != top.id:
-		reason = fmt.Sprintf("the detail avatar prefers %d and the list avatar prefers %d", detailBest, listBest)
-	case res.Margin < MinMargin:
+		reason = fmt.Sprintf("candidate %d (%s) detail/list scores %.3f/%.3f are below %.3f",
+			top.id, top.name, top.detail, top.list, MinSideScore)
+	case detailBestID != top.id || listBestID != top.id:
+		reason = fmt.Sprintf("the detail avatar prefers %d and the list avatar prefers %d", detailBestID, listBestID)
+	case len(ranked) > 1 && res.Margin < MinMargin:
 		reason = fmt.Sprintf("the top two candidates %d and %d differ by %.3f < %.3f",
 			top.id, second.id, res.Margin, MinMargin)
 	}
 	if reason != "" {
 		res.Evidence = fmt.Sprintf(
-			"agent avatar match unavailable: %s (best %d, detail %.3f, list %.3f, second %d %.3f)",
-			reason, top.id, top.detail, top.list, second.id, second.combined)
+			"agent avatar match unavailable: %s (best %d %s, detail %.3f, list %.3f, second %d %.3f)",
+			reason, top.id, top.name, top.detail, top.list, second.id, second.combined)
 		return res
 	}
 	res.AgentID = top.id
 	res.Evidence = fmt.Sprintf(
-		"agent avatar match: agent %d, detail %.3f, list %.3f, combined %.3f, second %d %.3f, margin %.3f",
-		top.id, top.detail, top.list, top.combined, second.id, second.combined, res.Margin)
+		"agent avatar match: agent %d (%s), detail %.3f, list %.3f, combined %.3f, second %d %.3f, margin %.3f",
+		top.id, top.name, top.detail, top.list, top.combined, second.id, second.combined, res.Margin)
 	return res
+}
+
+func (m *Matcher) activeCrossIDCollision(idx int, includeSkins bool) (int, bool) {
+	peers := m.crossIDPeers[idx]
+	if len(peers) == 0 {
+		return 0, false
+	}
+	bestPeer := 0
+	for _, p := range peers {
+		if !includeSkins && m.assets[p].isSkin {
+			continue
+		}
+		if bestPeer == 0 || m.assets[p].id < bestPeer {
+			bestPeer = m.assets[p].id
+		}
+	}
+	return bestPeer, bestPeer != 0
 }
 
 // defaultMatcher is the process-wide matcher. The assets are immutable, so
@@ -239,32 +519,57 @@ var (
 	defaultErr  error
 )
 
-// Match identifies the equipper using the process-wide embedded matcher.
-func Match(detail, list image.Image) Result {
+func loadDefaultMatcher() (*Matcher, error) {
 	defaultOnce.Do(func() {
 		defaultM, defaultErr = New()
 	})
-	if defaultErr != nil {
-		return Result{Evidence: "agent avatar match unavailable: " + defaultErr.Error()}
-	}
-	return defaultM.Match(detail, list)
+	return defaultM, defaultErr
 }
 
-// HasAvatar reports whether the catalog associates an embedded avatar with
-// the fairy numeric agent id.
+// Match identifies the equipper using the process-wide embedded matcher in
+// legacy default-portrait circleBounds mode.
+func Match(detail, list image.Image) Result {
+	m, err := loadDefaultMatcher()
+	if err != nil {
+		return Result{Evidence: "agent avatar match unavailable: " + err.Error()}
+	}
+	return m.Match(detail, list)
+}
+
+// MatchWithOptions identifies the equipper using the process-wide embedded
+// matcher with calibrated crop-local disc geometry and optional skins.
+func MatchWithOptions(detail, list image.Image, opts MatchOptions) Result {
+	m, err := loadDefaultMatcher()
+	if err != nil {
+		return Result{Evidence: "agent avatar match unavailable: " + err.Error()}
+	}
+	return m.MatchWithOptions(detail, list, opts)
+}
+
+// HasAvatar reports whether the catalog associates an embedded default
+// avatar with the fairy numeric agent id.
 func HasAvatar(id int) bool {
 	agent, ok := zzz.LookupAgentByID(id)
 	return ok && agent.Avatar != ""
 }
 
-// AvatarImage decodes one embedded avatar at its native size. It exists
-// for tests and diagnostics; matching itself uses the normalized samples.
+// AvatarImage decodes one embedded default avatar at its native size. It
+// exists for tests and diagnostics; matching itself uses normalized vectors.
 func AvatarImage(id int) (image.Image, bool) {
 	agent, ok := zzz.LookupAgentByID(id)
 	if !ok || agent.Avatar == "" {
 		return nil, false
 	}
-	data, err := embedded.ReadFile(assetDir + "/" + agent.Avatar + ".webp")
+	return AssetImage(agent.Avatar)
+}
+
+// AssetImage decodes one embedded default or skin avatar by resource base
+// name (without the .webp suffix) at its native 142x142 size.
+func AssetImage(name string) (image.Image, bool) {
+	if name == "" {
+		return nil, false
+	}
+	data, err := embedded.ReadFile(assetDir + "/" + name + ".webp")
 	if err != nil {
 		return nil, false
 	}
@@ -275,7 +580,8 @@ func AvatarImage(id int) (image.Image, bool) {
 	return img, true
 }
 
-// EmbeddedAssetCount reports how many avatar files are embedded.
+// EmbeddedAssetCount reports how many avatar files (default + skin) are
+// embedded.
 func EmbeddedAssetCount() int {
 	entries, err := embedded.ReadDir(assetDir)
 	if err != nil {
@@ -284,39 +590,288 @@ func EmbeddedAssetCount() int {
 	return len(entries)
 }
 
-// normalizeAsset reduces one native avatar to the comparison grid.
-func normalizeAsset(id int, name string, src image.Image) (asset, error) {
+// normalizeAsset reduces one native portrait to four unit-normalized masked
+// channel vectors packed contiguously and computes its masked-only collision
+// signature.
+func normalizeAsset(id int, name string, isSkin bool, src image.Image) (asset, error) {
 	rgba := image.NewRGBA(image.Rect(0, 0, MatchSize, MatchSize))
 	xdraw.CatmullRom.Scale(rgba, rgba.Bounds(), src, src.Bounds(), xdraw.Src, nil)
-	a := asset{id: id, name: name}
-	a.gray, a.rgb = channels(rgba)
-	a.mean, a.norm = moments(a)
-	return a, nil
+	raw := extractMaskedRaw(rgba)
+	packed := make([]float32, 4*len(maskPoints))
+	normalizeMaskedRawInto(raw, packed)
+	return asset{
+		id:     id,
+		name:   name,
+		isSkin: isSkin,
+		packed: packed,
+		sig:    hashMaskedRaw(raw),
+	}, nil
 }
 
-// normalizeCrop detects the game avatar inside its crop, scales the
-// detected square to MatchSize and pads it by alignRadius so the comparison
-// can search ±alignRadius pixels.
-func normalizeCrop(img image.Image) (*sample, bool) {
-	if img == nil || img.Bounds().Empty() {
+func extractMaskedRaw(img *image.RGBA) [4][]float32 {
+	n := len(maskPoints)
+	var raw [4][]float32
+	for c := 0; c < 4; c++ {
+		raw[c] = make([]float32, n)
+	}
+	for k, pt := range maskPoints {
+		i := img.PixOffset(pt.X, pt.Y)
+		r, g, b := img.Pix[i], img.Pix[i+1], img.Pix[i+2]
+		raw[0][k] = float32(int(r)+int(g)+int(b)) / 3
+		raw[1][k] = float32(r)
+		raw[2][k] = float32(g)
+		raw[3][k] = float32(b)
+	}
+	return raw
+}
+
+// normalizeMaskedRawInto writes four zero-mean, unit-L2-norm channel vectors
+// sequentially into dst (which must have length 4*len(maskPoints)). Flat
+// channels with near-zero variance are zero-filled so they contribute 0 to
+// packed dot products.
+func normalizeMaskedRawInto(raw [4][]float32, dst []float32) {
+	n := len(maskPoints)
+	if n == 0 {
+		return
+	}
+	for c := 0; c < 4; c++ {
+		src := raw[c]
+		out := dst[c*n : (c+1)*n]
+		var sum float64
+		for _, v := range src {
+			sum += float64(v)
+		}
+		mean := sum / float64(n)
+		var sumSq float64
+		for i, v := range src {
+			d := float64(v) - mean
+			out[i] = float32(d)
+			sumSq += d * d
+		}
+		if sumSq <= 1e-6 {
+			clear(out)
+			continue
+		}
+		inv := float32(1.0 / math.Sqrt(sumSq))
+		for i := range out {
+			out[i] *= inv
+		}
+	}
+}
+
+func hashMaskedRaw(raw [4][]float32) [32]byte {
+	h := sha256.New()
+	var buf [4]byte
+	for c := 0; c < 4; c++ {
+		for _, v := range raw[c] {
+			binary.LittleEndian.PutUint32(buf[:], math.Float32bits(v))
+			_, _ = h.Write(buf[:])
+		}
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+// legacyCropWindows detects the avatar circle via circleBounds, scales to
+// MatchSize, and builds the 9 precomputed ±1-pixel shift windows.
+func legacyCropWindows(img image.Image) ([]windowVec, bool) {
+	rgba := toRGBA(img)
+	if rgba == nil {
 		return nil, false
 	}
-	rgba := toRGBA(img)
 	sq, ok := circleBounds(rgba)
 	if !ok {
 		return nil, false
 	}
 	scaled := image.NewRGBA(image.Rect(0, 0, MatchSize, MatchSize))
 	xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), rgba, sq, xdraw.Src, nil)
-	s := &sample{size: MatchSize + 2*alignRadius}
-	s.gray, s.rgb = channelsPadded(scaled, alignRadius)
-	return s, true
+	size := MatchSize + 2*alignRadius
+	gray, rgb := channelsPadded(scaled, alignRadius)
+
+	winCount := (2*alignRadius + 1) * (2*alignRadius + 1)
+	wins := make([]windowVec, 0, winCount)
+	n := len(maskPoints)
+	vecLen := 4 * n
+	slab := make([]float32, winCount*vecLen)
+	var raw [4][]float32
+	for c := 0; c < 4; c++ {
+		raw[c] = make([]float32, n)
+	}
+	for dy := -alignRadius; dy <= alignRadius; dy++ {
+		for dx := -alignRadius; dx <= alignRadius; dx++ {
+			offX, offY := alignRadius+dx, alignRadius+dy
+			for k, pt := range maskPoints {
+				j := (pt.Y+offY)*size + pt.X + offX
+				raw[0][k] = gray[j]
+				raw[1][k] = rgb[0][j]
+				raw[2][k] = rgb[1][j]
+				raw[3][k] = rgb[2][j]
+			}
+			start := len(wins) * vecLen
+			packed := slab[start : start+vecLen]
+			normalizeMaskedRawInto(raw, packed)
+			wins = append(wins, windowVec{packed: packed, coarse: true})
+		}
+	}
+	return wins, true
+}
+
+func isCoarseOffset(d, tol int) bool {
+	if tol <= 1 {
+		return true
+	}
+	return (d+tol)%2 == 0 || d == tol
+}
+
+// windowSlabPool recycles contiguous float32 slabs used by fixedCropWindows so
+// hot-path per-disc matching does not allocate megabytes per call.
+var windowSlabPool sync.Pool
+
+func acquireWindowSlab(need int) ([]float32, func()) {
+	var buf []float32
+	if v := windowSlabPool.Get(); v != nil {
+		if b, ok := v.(*[]float32); ok && cap(*b) >= need {
+			buf = (*b)[:need]
+			return buf, func() { windowSlabPool.Put(b) }
+		}
+	}
+	b := make([]float32, need)
+	return b, func() { windowSlabPool.Put(&b) }
+}
+
+// fixedCropWindows builds precomputed unit-normalized candidate windows
+// directly over the bounded (cx, cy, diameter) search grid using bilinear
+// sampling on maskPoints into one pooled contiguous slab. Every template
+// reuses these windows without re-scaling or recomputing window
+// means/variances. Callers must invoke the returned release function when
+// done with the slice.
+func fixedCropWindows(rgba *image.RGBA, g CropGeometry) ([]windowVec, func()) {
+	b := rgba.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 8 || h < 8 {
+		return nil, nil
+	}
+	maxX := float64(w) - 0.5
+	maxY := float64(h) - 0.5
+	count := (2*g.CenterTolX + 1) * (2*g.CenterTolY + 1) * (2*g.DiameterTol + 1)
+	wins := make([]windowVec, 0, count)
+	n := len(maskPoints)
+	vecLen := 4 * n
+	slab, release := acquireWindowSlab(count * vecLen)
+	stride := rgba.Stride
+	pix := rgba.Pix
+	// Shared scratch buffer for raw channel extraction before normalization.
+	var raw [4][]float32
+	rawBuf := make([]float32, vecLen)
+	for c := 0; c < 4; c++ {
+		raw[c] = rawBuf[c*n : (c+1)*n]
+	}
+	maxMask := MaskRadius / (float64(MatchSize) / 2)
+
+	for dd := -g.DiameterTol; dd <= g.DiameterTol; dd++ {
+		diam := g.Diameter + float64(dd)
+		if diam < 6 {
+			continue
+		}
+		rad := diam / 2
+		coarseD := dd == 0
+		for dy := -g.CenterTolY; dy <= g.CenterTolY; dy++ {
+			cy := g.CenterY + float64(dy)
+			if cy-rad*maxMask < 0.5 || cy+rad*maxMask > maxY {
+				continue
+			}
+			coarseY := coarseD && isCoarseOffset(dy, g.CenterTolY)
+			for dx := -g.CenterTolX; dx <= g.CenterTolX; dx++ {
+				cx := g.CenterX + float64(dx)
+				if cx-rad*maxMask < 0.5 || cx+rad*maxMask > maxX {
+					continue
+				}
+				for k := 0; k < n; k++ {
+					fx := cx + maskNormX[k]*rad - 0.5
+					fy := cy + maskNormY[k]*rad - 0.5
+					x0 := int(fx)
+					y0 := int(fy)
+					if x0 < 0 {
+						x0 = 0
+					} else if x0 >= w-1 {
+						x0 = w - 2
+					}
+					if y0 < 0 {
+						y0 = 0
+					} else if y0 >= h-1 {
+						y0 = h - 2
+					}
+					tx := float32(fx - float64(x0))
+					ty := float32(fy - float64(y0))
+					w00 := (1 - tx) * (1 - ty)
+					w10 := tx * (1 - ty)
+					w01 := (1 - tx) * ty
+					w11 := tx * ty
+					i00 := y0*stride + x0*4
+					i10 := i00 + 4
+					i01 := i00 + stride
+					i11 := i01 + 4
+					r := w00*float32(pix[i00]) + w10*float32(pix[i10]) + w01*float32(pix[i01]) + w11*float32(pix[i11])
+					gr := w00*float32(pix[i00+1]) + w10*float32(pix[i10+1]) + w01*float32(pix[i01+1]) + w11*float32(pix[i11+1])
+					bl := w00*float32(pix[i00+2]) + w10*float32(pix[i10+2]) + w01*float32(pix[i01+2]) + w11*float32(pix[i11+2])
+					raw[0][k] = (r + gr + bl) * (1.0 / 3.0)
+					raw[1][k] = r
+					raw[2][k] = gr
+					raw[3][k] = bl
+				}
+				start := len(wins) * vecLen
+				packed := slab[start : start+vecLen]
+				normalizeMaskedRawInto(raw, packed)
+				wins = append(wins, windowVec{
+					packed: packed,
+					coarse: coarseY && isCoarseOffset(dx, g.CenterTolX),
+				})
+			}
+		}
+	}
+	return wins, release
+}
+
+func (a *asset) bestScore(wins []windowVec) float64 {
+	best := -2.0
+	ap := a.packed
+	for i := range wins {
+		v := dotFloat32(ap, wins[i].packed) * 0.25
+		if v > best {
+			best = v
+		}
+	}
+	return best
+}
+
+func dotFloat32(a, b []float32) float64 {
+	n := len(a)
+	if n == 0 || len(b) < n {
+		return 0
+	}
+	_ = b[n-1]
+	var s0, s1, s2, s3, s4, s5, s6, s7 float32
+	i := 0
+	for ; i+7 < n; i += 8 {
+		s0 += a[i] * b[i]
+		s1 += a[i+1] * b[i+1]
+		s2 += a[i+2] * b[i+2]
+		s3 += a[i+3] * b[i+3]
+		s4 += a[i+4] * b[i+4]
+		s5 += a[i+5] * b[i+5]
+		s6 += a[i+6] * b[i+6]
+		s7 += a[i+7] * b[i+7]
+	}
+	sum := float64((s0 + s1) + (s2 + s3) + (s4 + s5) + (s6 + s7))
+	for ; i < n; i++ {
+		sum += float64(a[i] * b[i])
+	}
+	return sum
 }
 
 // circleBounds finds the avatar's bright circular sprite inside a crop and
-// returns the smallest square around it. The crop background is the dark
-// UI around the avatar; a threshold relative to the border's median
-// brightness keeps the detection stable on both bright and dark portraits.
+// returns the smallest square around it. Used only by legacy Match.
 func circleBounds(img *image.RGBA) (image.Rectangle, bool) {
 	b := img.Bounds()
 	if b.Dx() < 8 || b.Dy() < 8 {
@@ -396,141 +951,13 @@ func circleBounds(img *image.RGBA) (image.Rectangle, bool) {
 	return sq, true
 }
 
-// sample is one normalized crop padded by alignRadius on every side.
-type sample struct {
-	size int
-	gray []float32
-	rgb  [3][]float32
-}
-
-// score compares the asset against the crop's ±alignRadius alignments and
-// returns the best normalized cross-correlation. The score averages the
-// grayscale and per-channel correlations so a brightness-only grade
-// change cannot swing the verdict, while color still separates similar
-// silhouettes.
-func (a asset) score(s *sample) float64 {
-	best := -2.0
-	for dy := -alignRadius; dy <= alignRadius; dy++ {
-		for dx := -alignRadius; dx <= alignRadius; dx++ {
-			g := correlate(a.gray, a.mean[0], a.norm[0], s.gray, s.size, dx, dy)
-			v := g
-			for c := 0; c < 3; c++ {
-				v += correlate(a.rgb[c], a.mean[c+1], a.norm[c+1], s.rgb[c], s.size, dx, dy)
-			}
-			v /= 4
-			if v > best {
-				best = v
-			}
-		}
-	}
-	return best
-}
-
-// correlate computes NCC between a 32x32 asset channel and the 32x32 window
-// of a padded sample. The asset's mean/norm are precomputed over the mask;
-// the window's are computed here.
-func correlate(asset []float32, meanA, stdA float64, padded []float32, size int, dx, dy int) float64 {
-	offX, offY := alignRadius+dx, alignRadius+dy
-	var sum, sum2, dot float64
-	n := 0
-	for y := 0; y < MatchSize; y++ {
-		for x := 0; x < MatchSize; x++ {
-			if !maskPixel(x, y) {
-				continue
-			}
-			b := float64(padded[(y+offY)*size+offX+x])
-			sum += b
-			sum2 += b * b
-			dot += float64(asset[y*MatchSize+x]) * b
-			n++
-		}
-	}
-	if n == 0 || stdA <= 0 {
-		return 0
-	}
-	meanB := sum / float64(n)
-	varB := sum2/float64(n) - meanB*meanB
-	if varB <= 0 {
-		return 0
-	}
-	cov := dot/float64(n) - meanA*meanB
-	return cov / (stdA * math.Sqrt(varB))
-}
-
 // maskPixel reports whether (x,y) lies inside the comparison disc.
 func maskPixel(x, y int) bool {
 	dx, dy := float64(x)-15.5, float64(y)-15.5
 	return dx*dx+dy*dy <= MaskRadius*MaskRadius
 }
 
-// moments computes the masked mean and standard deviation of each channel.
-func moments(a asset) ([4]float64, [4]float64) {
-	var mean, norm [4]float64
-	var n int
-	var sums [4]float64
-	for y := 0; y < MatchSize; y++ {
-		for x := 0; x < MatchSize; x++ {
-			if !maskPixel(x, y) {
-				continue
-			}
-			i := y*MatchSize + x
-			sums[0] += float64(a.gray[i])
-			for c := 0; c < 3; c++ {
-				sums[c+1] += float64(a.rgb[c][i])
-			}
-			n++
-		}
-	}
-	if n == 0 {
-		return mean, norm
-	}
-	for c := range mean {
-		mean[c] = sums[c] / float64(n)
-	}
-	var vars [4]float64
-	for y := 0; y < MatchSize; y++ {
-		for x := 0; x < MatchSize; x++ {
-			if !maskPixel(x, y) {
-				continue
-			}
-			i := y*MatchSize + x
-			d := float64(a.gray[i]) - mean[0]
-			vars[0] += d * d
-			for c := 0; c < 3; c++ {
-				d := float64(a.rgb[c][i]) - mean[c+1]
-				vars[c+1] += d * d
-			}
-		}
-	}
-	for c := range norm {
-		norm[c] = math.Sqrt(vars[c] / float64(n))
-	}
-	return mean, norm
-}
-
-// channels reduces an RGBA image of MatchSize to the grayscale and RGB
-// comparison samples.
-func channels(img *image.RGBA) ([]float32, [3][]float32) {
-	var rgb [3][]float32
-	for c := 0; c < 3; c++ {
-		rgb[c] = make([]float32, MatchSize*MatchSize)
-	}
-	gray := make([]float32, MatchSize*MatchSize)
-	for y := 0; y < MatchSize; y++ {
-		for x := 0; x < MatchSize; x++ {
-			i := img.PixOffset(x, y)
-			r, g, b := img.Pix[i], img.Pix[i+1], img.Pix[i+2]
-			gray[y*MatchSize+x] = float32(int(r)+int(g)+int(b)) / 3
-			rgb[0][y*MatchSize+x] = float32(r)
-			rgb[1][y*MatchSize+x] = float32(g)
-			rgb[2][y*MatchSize+x] = float32(b)
-		}
-	}
-	return gray, rgb
-}
-
-// channelsPadded builds the padded comparison sample used by the alignment
-// search.
+// channelsPadded builds the padded comparison sample used by legacy Match.
 func channelsPadded(img *image.RGBA, pad int) ([]float32, [3][]float32) {
 	size := MatchSize + 2*pad
 	gray := make([]float32, size*size)
@@ -552,44 +979,17 @@ func channelsPadded(img *image.RGBA, pad int) ([]float32, [3][]float32) {
 	return gray, rgb
 }
 
-// bytes serializes the normalized samples for duplicate detection.
-func (a asset) bytes() []byte {
-	out := make([]byte, 0, 4*MatchSize*MatchSize*4)
-	var buf [4]byte
-	appendValue := func(v float32) {
-		binary.LittleEndian.PutUint32(buf[:], math.Float32bits(v))
-		out = append(out, buf[:]...)
-	}
-	for _, v := range a.gray {
-		appendValue(v)
-	}
-	for c := 0; c < 3; c++ {
-		for _, v := range a.rgb[c] {
-			appendValue(v)
-		}
-	}
-	return out
-}
-
 func toRGBA(img image.Image) *image.RGBA {
-	if r, ok := img.(*image.RGBA); ok {
+	if img == nil || img.Bounds().Empty() {
+		return nil
+	}
+	if r, ok := img.(*image.RGBA); ok && r.Bounds().Min == (image.Point{}) {
 		return r
 	}
 	b := img.Bounds()
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	xdraw.Copy(dst, dst.Bounds().Min, img, b, xdraw.Src, nil)
 	return dst
-}
-
-func bestID(scores []scored, value func(scored) float64) int {
-	best := scores[0].id
-	bestScore := value(scores[0])
-	for _, s := range scores[1:] {
-		if v := value(s); v > bestScore {
-			best, bestScore = s.id, v
-		}
-	}
-	return best
 }
 
 func minInt(a, b int) int {
