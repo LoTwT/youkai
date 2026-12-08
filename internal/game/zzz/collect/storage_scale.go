@@ -527,9 +527,21 @@ func (v *canonicalSessionView) nativeLinesFor(frameID uint64, canonical []LineRe
 	if snap.Content != nativeContent {
 		return nil, image.Rectangle{}, nil, false
 	}
+	// Drive-storage LineName spans x=1405..1835 so PixelMatcher's
+	// DetailPopulatedInk check stays untouched, while the right half (x>1645)
+	// holds background italic watermark and disc cover art that distract OCR on
+	// native 2K crops. Aligning native OCR LineName's right edge to 1645 (matching
+	// LineLevel -> 320x44 at 2K) keeps 42 px past the longest 6-char set title.
+	const storageNativeLineNameMinX = 1405
+	const storageNativeLineNameMaxX = 1645
+
 	scaled := make([]LineRegion, len(canonical))
 	for i, line := range canonical {
-		r := scaleCanonicalRect(line.Rect, v.canonical, v.native)
+		rect := line.Rect
+		if line.Role == LineName && rect.Min.X == storageNativeLineNameMinX && rect.Max.X > storageNativeLineNameMaxX {
+			rect.Max.X = storageNativeLineNameMaxX
+		}
+		r := scaleCanonicalRect(rect, v.canonical, v.native)
 		if r.Empty() || !snap.CoversRegion(r) {
 			return nil, image.Rectangle{}, nil, false
 		}

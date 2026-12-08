@@ -598,8 +598,8 @@ func TestCanonicalSessionNativeLinesFor(t *testing.T) {
 	lines := layout.detailLines(4)
 
 	// 2K sparse FrameRegions covering the detail tile should retain native
-	// pixels for OCR lines and map LineName (1405,272)-(1835,305) to
-	// (1873,363)-(2447,407).
+	// pixels for OCR lines and map LineName (1405,272)-(1835,305) to the
+	// watermark-free (1873,363)-(2193,407) (320x44) crop.
 	m := newPixelMatcher(layout, StorageCalibration(), storageconfig.Config{FocusedDetail: true})
 	if len(m.storageTiles) == 0 {
 		t.Fatal("expected storageTiles to be populated")
@@ -636,7 +636,7 @@ func TestCanonicalSessionNativeLinesFor(t *testing.T) {
 	if img == nil {
 		t.Fatal("native image is nil")
 	}
-	wantName := image.Rect(1873, 363, 2447, 407)
+	wantName := image.Rect(1873, 363, 2193, 407)
 	if nativeLines[0].Role != LineName || nativeLines[0].Rect != wantName {
 		t.Fatalf("native LineName = %+v, want role=%q rect=%v", nativeLines[0], LineName, wantName)
 	}

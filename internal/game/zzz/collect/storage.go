@@ -627,6 +627,7 @@ func WindowsStorageProfileFor(client image.Point) (WindowsStorageProfile, error)
 		layout.CardPositions[0].minScore = 0.85
 		layout.CardPositions[0].minMargin = 0.15
 		layout.CardPositions[4].masks = append(append([]glyphMask(nil), layout.CardPositions[4].masks...), storageCardPosition5C2560x1440)
+		layout.CardPositions[5].masks = append(append([]glyphMask(nil), layout.CardPositions[5].masks...), storageCardPosition6E2560x1440)
 	}
 	return WindowsStorageProfile{
 		Name:         "windowsStorage-" + tier.Name,

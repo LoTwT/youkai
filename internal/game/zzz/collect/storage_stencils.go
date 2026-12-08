@@ -972,3 +972,29 @@ var storageCardPosition5C2560x1440 = glyphMask{rows: []string{
 	"..........................",
 	"..........................",
 }}
+
+// storageCardPosition6E2560x1440 is the calibrated 26×18 bottom-aligned Row-1
+// slot-6 card badge mask for 2560×1440 area-box downscaling. On bottom-aligned
+// viewports (e.g. vp57), Row 1 shifts ~2 px upward and thins the bottom tail of
+// slot-6 badges to 0.8767 (< 0.88); appending this 2K variant restores 0.91–1.00
+// F1 across all Row-1 slot-6 cards with 0 false hits on 1,026 live cards.
+var storageCardPosition6E2560x1440 = glyphMask{rows: []string{
+	"..........................",
+	".....#.......####.........",
+	"...##############.........",
+	"..###############.........",
+	"..#####...................",
+	"..####....................",
+	"..#####...................",
+	"..###############.........",
+	"..##############.#........",
+	"..#########.#.............",
+	"..###.....................",
+	"..#.......................",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+}}
