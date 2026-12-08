@@ -56,13 +56,15 @@ func TestWindowsStorageDisplayPolicy(t *testing.T) {
 
 func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 	for _, tc := range []struct {
-		client  image.Point
-		name    string
-		scale   float64
-		stencil *glyphStencil
+		client    image.Point
+		name      string
+		scale     float64
+		stencil   *glyphStencil
+		sLabelSet *glyphSet
+		slot1Min  float64
 	}{
-		{image.Pt(2560, 1440), "2560x1440", 2560.0 / 1920.0, &storagePageTitle2560x1440},
-		{image.Pt(1920, 1080), "1920x1080", 1.0, &storagePageTitle},
+		{image.Pt(2560, 1440), "2560x1440", 2560.0 / 1920.0, &storagePageTitle2560x1440, &storagePanelSLabelSet2560x1440, 0.85},
+		{image.Pt(1920, 1080), "1920x1080", 1.0, &storagePageTitle, &storagePanelSLabelSet, 0.88},
 	} {
 		profile, err := WindowsStorageProfileFor(tc.client)
 		if err != nil {
@@ -76,6 +78,12 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 		}
 		if profile.Layout.PageTitleStencil != tc.stencil {
 			t.Fatalf("profile(%s).Layout.PageTitleStencil does not match expected tier stencil", tc.name)
+		}
+		if profile.Layout.panelRange == nil || profile.Layout.panelRange.sLabelSet != tc.sLabelSet {
+			t.Fatalf("profile(%s).Layout.panelRange.sLabelSet does not match expected tier S label set", tc.name)
+		}
+		if profile.Layout.CardPositions[0].minScore != tc.slot1Min {
+			t.Fatalf("profile(%s).Layout.CardPositions[0].minScore = %v, want %v", tc.name, profile.Layout.CardPositions[0].minScore, tc.slot1Min)
 		}
 		if profile.Layout.Image != image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) {
 			t.Fatalf("profile(%s).Layout.Image = %v, want 1920x1080", tc.name, profile.Layout.Image)

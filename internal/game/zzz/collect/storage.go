@@ -609,6 +609,16 @@ func WindowsStorageProfileFor(client image.Point) (WindowsStorageProfile, error)
 	layout.Name = "winlocal-storage-" + tier.Name
 	if tier.Name == "2560x1440" {
 		layout.PageTitleStencil = &storagePageTitle2560x1440
+		if layout.panelRange != nil {
+			pr := *layout.panelRange
+			pr.sLabelSet = &storagePanelSLabelSet2560x1440
+			layout.panelRange = &pr
+		}
+		// 2K area-box downscaling can dim the narrow top tip of slot-1 badges
+		// slightly below 180 (measured F1=0.8785 vs runner-up 0.6323, margin
+		// 0.2462). Require a stricter 0.15 margin alongside the 0.85 floor.
+		layout.CardPositions[0].minScore = 0.85
+		layout.CardPositions[0].minMargin = 0.15
 	}
 	return WindowsStorageProfile{
 		Name:         "windowsStorage-" + tier.Name,
