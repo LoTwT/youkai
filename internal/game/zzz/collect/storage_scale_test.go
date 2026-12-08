@@ -20,7 +20,7 @@ func TestWindowsStorageDisplayPolicy(t *testing.T) {
 	if len(storagePolicy.KnownTiers) != len(ReferenceClientTiers()) {
 		t.Fatalf("known tiers = %d, want %d", len(storagePolicy.KnownTiers), len(ReferenceClientTiers()))
 	}
-	wantOpen := []string{"2560x1440", "1920x1080", "1280x720"}
+	wantOpen := []string{"2560x1440", "1920x1080"}
 	if len(storagePolicy.OpenTiers) != len(wantOpen) {
 		t.Fatalf("open tiers = %+v, want %v", storagePolicy.OpenTiers, wantOpen)
 	}
@@ -56,13 +56,13 @@ func TestWindowsStorageDisplayPolicy(t *testing.T) {
 
 func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 	for _, tc := range []struct {
-		client image.Point
-		name   string
-		scale  float64
+		client  image.Point
+		name    string
+		scale   float64
+		stencil *glyphStencil
 	}{
-		{image.Pt(2560, 1440), "2560x1440", 2560.0 / 1920.0},
-		{image.Pt(1920, 1080), "1920x1080", 1.0},
-		{image.Pt(1280, 720), "1280x720", 1280.0 / 1920.0},
+		{image.Pt(2560, 1440), "2560x1440", 2560.0 / 1920.0, &storagePageTitle2560x1440},
+		{image.Pt(1920, 1080), "1920x1080", 1.0, &storagePageTitle},
 	} {
 		profile, err := WindowsStorageProfileFor(tc.client)
 		if err != nil {
@@ -73,6 +73,9 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 		}
 		if profile.Scale != tc.scale {
 			t.Fatalf("profile(%s).Scale = %v, want %v", tc.name, profile.Scale, tc.scale)
+		}
+		if profile.Layout.PageTitleStencil != tc.stencil {
+			t.Fatalf("profile(%s).Layout.PageTitleStencil does not match expected tier stencil", tc.name)
 		}
 		if profile.Layout.Image != image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) {
 			t.Fatalf("profile(%s).Layout.Image = %v, want 1920x1080", tc.name, profile.Layout.Image)
@@ -86,6 +89,7 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 	for _, rejected := range []image.Point{
 		image.Pt(3840, 2160),
 		image.Pt(1600, 900),
+		image.Pt(1280, 720),
 		image.Pt(1000, 1000),
 	} {
 		if _, err := WindowsStorageProfileFor(rejected); err == nil {
@@ -459,8 +463,92 @@ func TestCanonicalPrecheckMismatchReportsNativeExpected(t *testing.T) {
 	if f.Params["expectedImage"] != "2560x1440" || f.Params["image"] != "1600x900" {
 		t.Fatalf("Precheck params = %+v, want expectedImage=2560x1440 image=1600x900", f.Params)
 	}
-	if !strings.Contains(f.Params["allowed"], "2560x1440") || !strings.Contains(f.Params["allowed"], "1280x720") {
-		t.Fatalf("Precheck allowed = %q, want storage open tiers", f.Params["allowed"])
+	if !strings.Contains(f.Params["allowed"], "2560x1440") || !strings.Contains(f.Params["allowed"], "1920x1080") || strings.Contains(f.Params["allowed"], "1280x720") {
+		t.Fatalf("Precheck allowed = %q, want 2560x1440 and 1920x1080 only", f.Params["allowed"])
+	}
+}
+
+func TestCardGlyph23LowerAsymmetryDisambiguationAndVeto(t *testing.T) {
+	layout := StorageLayout()
+	window := image.Rect(0, 0, 34, 26)
+
+	// Build a badge whose upper half is a slot-3 glyph missing its topmost
+	// row (row 0), reproducing the 2K R2C1 failure mode where s2[A] edges out
+	// s3[A] by ~0.01 while s2[A] and s3[A] have different internal left padding.
+	makeR2C1Like := func(lowerLeft, lowerRight uint8) *image.RGBA {
+		img := image.NewRGBA(window)
+		ox, oy := 8, 4
+		for y, row := range storageCardPosition3A.rows {
+			if y == 0 {
+				continue // top row dimmed below 180
+			}
+			for x := range len(row) {
+				if row[x] == '#' {
+					img.SetRGBA(ox+x, oy+y, color.RGBA{R: 230, G: 230, B: 230, A: 255})
+				}
+			}
+		}
+		// Paint lower stem band (rows 14..16, cols 11..15 left vs 22..26 right).
+		for y := 14; y < 17; y++ {
+			for x := 11; x < 16; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: lowerLeft, G: lowerLeft, B: lowerLeft, A: 255})
+			}
+			for x := 22; x < 27; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: lowerRight, G: lowerRight, B: lowerRight, A: 255})
+			}
+		}
+		return img
+	}
+
+	// Build a clean slot-2A upper half (well above 0.04 F1 margin) to test the
+	// hard lower-half contradiction veto.
+	makeClear2A := func(lowerLeft, lowerRight uint8) *image.RGBA {
+		img := image.NewRGBA(window)
+		ox, oy := 6, 4
+		for y, row := range storageCardPosition2A.rows {
+			for x := range len(row) {
+				if row[x] == '#' {
+					img.SetRGBA(ox+x, oy+y, color.RGBA{R: 235, G: 235, B: 235, A: 255})
+				}
+			}
+		}
+		for y := 15; y < 18; y++ {
+			for x := 11; x < 16; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: lowerLeft, G: lowerLeft, B: lowerLeft, A: 255})
+			}
+			for x := 22; x < 27; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: lowerRight, G: lowerRight, B: lowerRight, A: 255})
+			}
+		}
+		return img
+	}
+
+	for _, fast := range []bool{false, true} {
+		m := &PixelMatcher{fastCardBadges: fast}
+		// Close 2-vs-3 with right lower stem -> must resolve as slot 3 (never misidentify as 2).
+		if got := m.positionVerdict(makeR2C1Like(25, 155), window, layout.CardPositions); got != (PositionVerdict{Position: 3}) {
+			t.Fatalf("fast=%v R2C1-like right stem = %+v, want slot 3", fast, got)
+		}
+		// Close 2-vs-3 with left lower stem -> must resolve as slot 2.
+		if got := m.positionVerdict(makeR2C1Like(155, 25), window, layout.CardPositions); got != (PositionVerdict{Position: 2}) {
+			t.Fatalf("fast=%v R2C1-like left stem = %+v, want slot 2", fast, got)
+		}
+		// Close 2-vs-3 with ambiguous lower ink (deadband < 40) -> must stay Conflict.
+		if got := m.positionVerdict(makeR2C1Like(130, 115), window, layout.CardPositions); !got.Conflict {
+			t.Fatalf("fast=%v deadband lower ink = %+v, want Conflict", fast, got)
+		}
+		// Clear upper 2A with contradictory lower-right stem -> safety veto must return Conflict.
+		if got := m.positionVerdict(makeClear2A(20, 155), window, layout.CardPositions); !got.Conflict {
+			t.Fatalf("fast=%v contradictory clear-2A lower-right stem = %+v, want Conflict", fast, got)
+		}
+		// Clear upper 2A with consistent lower-left stem -> slot 2.
+		if got := m.positionVerdict(makeClear2A(155, 20), window, layout.CardPositions); got != (PositionVerdict{Position: 2}) {
+			t.Fatalf("fast=%v consistent clear-2A lower-left stem = %+v, want slot 2", fast, got)
+		}
+		// Synthetic binary mask with black lower half -> unchanged passthrough to slot 2.
+		if got := m.positionVerdict(makeClear2A(0, 0), window, layout.CardPositions); got != (PositionVerdict{Position: 2}) {
+			t.Fatalf("fast=%v synthetic black lower half = %+v, want slot 2", fast, got)
+		}
 	}
 }
 

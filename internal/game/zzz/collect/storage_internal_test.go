@@ -48,8 +48,8 @@ func TestStorageLayoutAndProfile(t *testing.T) {
 	if _, ok := inv.Matcher.(*ScrollEvidenceMatcher); !ok {
 		t.Fatalf("storage matcher = %T, want ScrollEvidenceMatcher", inv.Matcher)
 	}
-	if _, err := WindowsStorageProfileFor(image.Pt(1600, 900)); err == nil {
-		t.Fatal("an unopened 1600x900 storage profile was accepted")
+	if _, err := WindowsStorageProfileFor(image.Pt(1280, 720)); err == nil {
+		t.Fatal("an unopened 1280x720 storage profile was accepted")
 	}
 
 	cases := map[string]func(*Layout){

@@ -12,15 +12,16 @@ import (
 
 // openStorageClientTiers is the subset of referenceClientTiers opened for the
 // Windows local drive-storage page. Non-1080p tiers run through the
-// canonical-1080p session view (area-box downscale above 1080p, separable
-// Catmull-Rom upscale below 1080p) so every calibrated 1920x1080 stencil,
-// slot-badge mask, LDA classifier and avatar disc geometry operates on one
-// reference canvas. The legacy warehouse entry keeps its own openClientTiers
-// whitelist (1920x1080 only).
+// canonical-1080p session view (area-box downscale above 1080p) so every
+// calibrated 1920x1080 anchor, badge mask, LDA classifier and avatar disc
+// geometry operates on one reference canvas. 1280x720 remains closed after
+// field testing showed OCR drops high-stroke disc-set characters (e.g. "谶")
+// and card slot badges degrade below zero-misidentification thresholds. The
+// legacy warehouse entry keeps its own openClientTiers whitelist (1920x1080
+// only).
 var openStorageClientTiers = [...]DisplayTier{
 	{Name: "2560x1440", Client: image.Pt(2560, 1440)},
 	{Name: "1920x1080", Client: image.Pt(1920, 1080)},
-	{Name: "1280x720", Client: image.Pt(1280, 720)},
 }
 
 // OpenStorageClientTiers returns a copy of the opened Windows drive-storage

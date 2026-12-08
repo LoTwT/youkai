@@ -333,10 +333,10 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 		var ok bool
 		if fast {
 			score, ok = pixels.best(set, nil)
-			scores[i], available[i] = score, ok
 		} else {
 			score, _, ok = set.bestMatch(img, window)
 		}
+		scores[i], available[i] = score, ok
 		if !ok {
 			continue
 		}
@@ -364,6 +364,12 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 		// template iteration order choose one.
 		return PositionVerdict{Conflict: true}
 	}
+	best23Placements := func() ([]glyphPlacement, bool) {
+		if fast {
+			return pixels.bestPlacements(bestSet)
+		}
+		return bestSet.bestPlacements(img, window)
+	}
 	if second >= 0 && best-second < bestSet.minMargin {
 		// The winner can itself have several equally good offsets. Every one
 		// must hold the margin against every competing set before the cell is
@@ -381,15 +387,12 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 		missing, third, allPass := false, false, true
 		// A third class can be credible at an offset other than the winner's
 		// equal placements. Check its global best score as well as every
-		// winner-offset competitor before allowing LDA to confirm.
+		// winner-offset competitor before allowing secondary confirmation.
 		for i, set := range templates {
 			if i+1 == bestPosition || i+1 == secondPosition || !set.valid() {
 				continue
 			}
 			score, ok := scores[i], available[i]
-			if !fast {
-				score, _, ok = set.bestMatch(img, window)
-			}
 			if ok && (score >= set.minScore || best-score < bestSet.minMargin) {
 				third = true
 			}
@@ -416,9 +419,9 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 				if score > alt {
 					alt = score
 				}
-				// A third winner class must not be quietly promoted by the
-				// LDA confirmation: its score must be non-competitive at every
-				// equal winner placement.
+				// A third winner class must not be quietly promoted by a
+				// secondary confirmation: its score must be non-competitive at
+				// every equal winner placement.
 				if i+1 != secondPosition &&
 					(score >= set.minScore || best-score < bestSet.minMargin) {
 					third = true
@@ -431,6 +434,22 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 				allPass = false
 			}
 		}
+		// Slot 2 and slot 3 masks have different internal left padding (e.g.
+		// s2[A] at x=5 vs s3[A] at x=3), so unaligned C1 fixed-offset rechecks
+		// can manufacture a false margin when a 2K downscale dims the top row
+		// of "3". Use the lower-half stem asymmetry whenever real lower-half
+		// grayscale ink is visible instead of trusting unaligned C1.
+		if !missing && !third && (bestPosition == 2 || bestPosition == 3) &&
+			(secondPosition == 2 || secondPosition == 3) && secondPosition != bestPosition {
+			if placements, ok := best23Placements(); ok {
+				if dec, hasInk := cardGlyph23Decision(img, window, placements); hasInk {
+					if (dec == 2 || dec == 3) && available[dec-1] && scores[dec-1] >= templates[dec-1].minScore {
+						return PositionVerdict{Position: dec}
+					}
+					return PositionVerdict{Conflict: true}
+				}
+			}
+		}
 		if allPass {
 			return PositionVerdict{Position: bestPosition}
 		}
@@ -441,5 +460,126 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 		}
 		return PositionVerdict{Conflict: true}
 	}
+	// Safety veto: if upper-half F1 picked slot 2 or 3 with a normal margin,
+	// still refuse if the lower-half stem strongly belongs to the opposite digit.
+	if bestPosition == 2 || bestPosition == 3 {
+		if placements, ok := best23Placements(); ok {
+			if dec, hasInk := cardGlyph23Decision(img, window, placements); hasInk && dec != 0 && dec != bestPosition {
+				return PositionVerdict{Conflict: true}
+			}
+		}
+	}
 	return PositionVerdict{Position: bestPosition}
+}
+
+type glyphPlacement struct {
+	at   image.Point
+	mask glyphMask
+}
+
+func (g glyphSet) bestPlacements(img *image.RGBA, window image.Rectangle) ([]glyphPlacement, bool) {
+	best := -1.0
+	var out []glyphPlacement
+	for _, mask := range g.masks {
+		tw, th := mask.size().X, mask.size().Y
+		if tw == 0 || th == 0 || window.Dx() < tw || window.Dy() < th {
+			continue
+		}
+		for oy := 0; oy <= window.Dy()-th; oy++ {
+			for ox := 0; ox <= window.Dx()-tw; ox++ {
+				at := window.Min.Add(image.Pt(ox, oy))
+				score := mask.f1At(img, at, g.minBrightness)
+				switch {
+				case score > best:
+					best = score
+					out = out[:0]
+					out = append(out, glyphPlacement{at: at, mask: mask})
+				case score == best:
+					out = append(out, glyphPlacement{at: at, mask: mask})
+				}
+			}
+		}
+	}
+	return out, best >= 0
+}
+
+func maskInkBounds(mask glyphMask) (minX, minY, maxX, maxY int, ok bool) {
+	minX, minY = 1<<30, 1<<30
+	maxX, maxY = -1, -1
+	for y, row := range mask.rows {
+		for x := range len(row) {
+			if row[x] == '#' {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+				ok = true
+			}
+		}
+	}
+	return minX, minY, maxX, maxY, ok
+}
+
+const (
+	// Real card badges render the lower half of "2" (left stem) and "3" (right
+	// loop) at brightness ~135–166 against dark card background (~20–50), which
+	// falls below the 180 binary mask threshold. Measured L-R means across
+	// 1080p and 2K span [+72.8, +129.1] for slot 2 and [-151.1, -94.5] for
+	// slot 3; synthetic binary-mask tests leave rows 10..17 black (peak 0).
+	cardGlyph23MinLowerPeak = 80.0
+	cardGlyph23MinAsymmetry = 40.0
+)
+
+func cardGlyph23Decision(img *image.RGBA, window image.Rectangle, placements []glyphPlacement) (pos int, hasInk bool) {
+	if img == nil || len(placements) == 0 || window.Dx() < 26 || window.Dy() < 20 {
+		return 0, false
+	}
+	agreed := 0
+	for _, p := range placements {
+		inkMinX, inkMinY, inkMaxX, _, ok := maskInkBounds(p.mask)
+		if !ok || inkMaxX-inkMinX+1 < 10 {
+			return 0, false
+		}
+		left := image.Rect(p.at.X+inkMinX, p.at.Y+inkMinY+10, p.at.X+inkMinX+5, p.at.Y+inkMinY+13)
+		right := image.Rect(p.at.X+inkMaxX-4, p.at.Y+inkMinY+10, p.at.X+inkMaxX+1, p.at.Y+inkMinY+13)
+		if !left.In(window) || !right.In(window) {
+			return 0, false
+		}
+		meanL := meanGrayRect(img, left)
+		meanR := meanGrayRect(img, right)
+		if meanL < cardGlyph23MinLowerPeak && meanR < cardGlyph23MinLowerPeak {
+			return 0, false
+		}
+		hasInk = true
+		dec := 0
+		if meanL-meanR >= cardGlyph23MinAsymmetry {
+			dec = 2
+		} else if meanR-meanL >= cardGlyph23MinAsymmetry {
+			dec = 3
+		}
+		if dec == 0 || (agreed != 0 && agreed != dec) {
+			return 0, true
+		}
+		agreed = dec
+	}
+	return agreed, hasInk
+}
+
+func meanGrayRect(img *image.RGBA, r image.Rectangle) float64 {
+	sum := 0
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			off := img.PixOffset(x, y)
+			sum += (int(img.Pix[off]) + int(img.Pix[off+1]) + int(img.Pix[off+2])) / 3
+		}
+	}
+	return float64(sum) / float64(r.Dx()*r.Dy())
 }
