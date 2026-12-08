@@ -1,0 +1,491 @@
+package collect
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"strings"
+	"testing"
+
+	"github.com/LoTwT/youkai/internal/platform"
+	"github.com/LoTwT/youkai/internal/scan"
+)
+
+func TestWindowsStorageDisplayPolicy(t *testing.T) {
+	storagePolicy, err := WindowsStorageDisplayPolicy()
+	if err != nil {
+		t.Fatalf("WindowsStorageDisplayPolicy: %v", err)
+	}
+	if len(storagePolicy.KnownTiers) != len(ReferenceClientTiers()) {
+		t.Fatalf("known tiers = %d, want %d", len(storagePolicy.KnownTiers), len(ReferenceClientTiers()))
+	}
+	wantOpen := []string{"2560x1440", "1920x1080", "1280x720"}
+	if len(storagePolicy.OpenTiers) != len(wantOpen) {
+		t.Fatalf("open tiers = %+v, want %v", storagePolicy.OpenTiers, wantOpen)
+	}
+	for i, name := range wantOpen {
+		tier := storagePolicy.OpenTiers[i]
+		if tier.Name != name {
+			t.Fatalf("open tier[%d] = %q, want %q", i, tier.Name, name)
+		}
+		probes, ok := storagePolicy.Probes[tier.Client]
+		if !ok || len(probes.Occlusion) == 0 {
+			t.Fatalf("tier %s has no occlusion probes", tier.Name)
+		}
+		if probes.EdgeMargins.Top <= 0 {
+			t.Fatalf("tier %s has non-positive top edge margin %d", tier.Name, probes.EdgeMargins.Top)
+		}
+		bounds := image.Rectangle{Max: tier.Client}
+		for _, p := range probes.Occlusion {
+			if !p.At.In(bounds) {
+				t.Fatalf("tier %s probe %q at %v outside %v", tier.Name, p.Name, p.At, bounds)
+			}
+		}
+	}
+
+	// Legacy warehouse policy must stay 1920x1080-only.
+	localPolicy, err := WindowsLocalDisplayPolicy()
+	if err != nil {
+		t.Fatalf("WindowsLocalDisplayPolicy: %v", err)
+	}
+	if len(localPolicy.OpenTiers) != 1 || localPolicy.OpenTiers[0].Name != "1920x1080" {
+		t.Fatalf("legacy local open tiers = %+v, want only 1920x1080", localPolicy.OpenTiers)
+	}
+}
+
+func TestWindowsStorageProfileForMultiRes(t *testing.T) {
+	for _, tc := range []struct {
+		client image.Point
+		name   string
+		scale  float64
+	}{
+		{image.Pt(2560, 1440), "2560x1440", 2560.0 / 1920.0},
+		{image.Pt(1920, 1080), "1920x1080", 1.0},
+		{image.Pt(1280, 720), "1280x720", 1280.0 / 1920.0},
+	} {
+		profile, err := WindowsStorageProfileFor(tc.client)
+		if err != nil {
+			t.Fatalf("WindowsStorageProfileFor(%s): %v", tc.name, err)
+		}
+		if profile.Tier.Name != tc.name || profile.Layout.Name != "winlocal-storage-"+tc.name {
+			t.Fatalf("profile = %+v, want tier/layout %s", profile, tc.name)
+		}
+		if profile.Scale != tc.scale {
+			t.Fatalf("profile(%s).Scale = %v, want %v", tc.name, profile.Scale, tc.scale)
+		}
+		if profile.Layout.Image != image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) {
+			t.Fatalf("profile(%s).Layout.Image = %v, want 1920x1080", tc.name, profile.Layout.Image)
+		}
+		inv := profile.Inventory(false)
+		if inv.nativeClient != tc.client {
+			t.Fatalf("profile(%s) inv.nativeClient = %v, want %v", tc.name, inv.nativeClient, tc.client)
+		}
+	}
+
+	for _, rejected := range []image.Point{
+		image.Pt(3840, 2160),
+		image.Pt(1600, 900),
+		image.Pt(1000, 1000),
+	} {
+		if _, err := WindowsStorageProfileFor(rejected); err == nil {
+			t.Fatalf("WindowsStorageProfileFor(%v) unexpectedly succeeded", rejected)
+		}
+	}
+}
+
+type fakeCanonicalBaseSession struct {
+	obs      platform.Observation
+	frame    platform.Frame
+	lastOp   platform.InputOp
+	disPatch int
+}
+
+func (s *fakeCanonicalBaseSession) Target() platform.TargetInfo { return platform.TargetInfo{} }
+func (s *fakeCanonicalBaseSession) Observe() (platform.Observation, error) {
+	return s.obs, nil
+}
+func (s *fakeCanonicalBaseSession) LockBaseline() (platform.GeometryVersion, error) {
+	return s.obs.Geometry, nil
+}
+func (s *fakeCanonicalBaseSession) Frame(context.Context, platform.FrameRequest) (platform.Frame, error) {
+	return s.frame, nil
+}
+func (s *fakeCanonicalBaseSession) Dispatch(op platform.InputOp) platform.InputResult {
+	s.disPatch++
+	s.lastOp = op
+	return platform.InputResult{Status: platform.InputPosted}
+}
+func (s *fakeCanonicalBaseSession) Close() platform.CloseReport { return platform.CloseReport{} }
+
+type fakeCanonicalRegionSession struct {
+	*fakeCanonicalBaseSession
+	lastRegion image.Rectangle
+}
+
+func (s *fakeCanonicalRegionSession) FrameRegion(_ context.Context, _ platform.FrameRequest, region image.Rectangle) (platform.Frame, error) {
+	s.lastRegion = region
+	f := s.frame
+	if f.Image != nil && region.In(f.Image.Bounds()) {
+		f.Image = cropRGBA(f.Image, region)
+	}
+	return f, nil
+}
+
+type fakeCanonicalSparseSession struct {
+	*fakeCanonicalBaseSession
+	lastRegions []image.Rectangle
+}
+
+func (s *fakeCanonicalSparseSession) FrameRegions(_ context.Context, _ platform.FrameRequest, regions []image.Rectangle) (platform.Frame, error) {
+	s.lastRegions = append([]image.Rectangle(nil), regions...)
+	var bounds image.Rectangle
+	for _, r := range regions {
+		bounds = bounds.Union(r)
+	}
+	f := s.frame
+	dst := image.NewRGBA(bounds)
+	for _, r := range regions {
+		if f.Image != nil && r.In(f.Image.Bounds()) {
+			copyRectRGBA(dst, f.Image, r)
+		}
+	}
+	f.Image = dst
+	if len(regions) > 1 {
+		f.Coverage = &platform.FrameCoverage{Regions: append([]image.Rectangle(nil), regions...)}
+	}
+	return f, nil
+}
+
+type fakeCanonicalBothSession struct {
+	*fakeCanonicalBaseSession
+	lastRegion  image.Rectangle
+	lastRegions []image.Rectangle
+}
+
+func (s *fakeCanonicalBothSession) FrameRegion(ctx context.Context, req platform.FrameRequest, region image.Rectangle) (platform.Frame, error) {
+	s.lastRegion = region
+	return (&fakeCanonicalRegionSession{fakeCanonicalBaseSession: s.fakeCanonicalBaseSession}).FrameRegion(ctx, req, region)
+}
+
+func (s *fakeCanonicalBothSession) FrameRegions(ctx context.Context, req platform.FrameRequest, regions []image.Rectangle) (platform.Frame, error) {
+	s.lastRegions = append([]image.Rectangle(nil), regions...)
+	return (&fakeCanonicalSparseSession{fakeCanonicalBaseSession: s.fakeCanonicalBaseSession}).FrameRegions(ctx, req, regions)
+}
+
+func cropRGBA(src *image.RGBA, r image.Rectangle) *image.RGBA {
+	dst := image.NewRGBA(r)
+	copyRectRGBA(dst, src, r)
+	return dst
+}
+
+func copyRectRGBA(dst, src *image.RGBA, r image.Rectangle) {
+	rowBytes := 4 * r.Dx()
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		dOff := dst.PixOffset(r.Min.X, y)
+		sOff := src.PixOffset(r.Min.X, y)
+		copy(dst.Pix[dOff:dOff+rowBytes], src.Pix[sOff:sOff+rowBytes])
+	}
+}
+
+func syntheticPatternRGBA(size image.Point) *image.RGBA {
+	img := image.NewRGBA(image.Rectangle{Max: size})
+	for y := range size.Y {
+		for x := range size.X {
+			var r, g, b uint8
+			if (x/7+y/5)%2 == 0 {
+				r = uint8((x*3 + y*5) % 256)
+				g = uint8((x*7 + y*2) % 256)
+				b = uint8((x*11 + y*13) % 256)
+			} else {
+				r = uint8(255 - (x*2)%256)
+				g = uint8(255 - (y*3)%256)
+				b = uint8((x ^ y) & 0xff)
+			}
+			// Inject sharp 1-px bright strokes like UI glyphs.
+			if x%19 == 0 || y%17 == 0 {
+				r, g, b = 250, 240, 220
+			}
+			off := img.PixOffset(x, y)
+			img.Pix[off] = r
+			img.Pix[off+1] = g
+			img.Pix[off+2] = b
+			img.Pix[off+3] = 255
+		}
+	}
+	return img
+}
+
+func TestCanonicalResamplerTileMatchesFullFrame(t *testing.T) {
+	canonical := image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight)
+	tiles := []image.Rectangle{
+		image.Rect(0, 0, 32, 32),
+		image.Rect(78, 128, 159, 151),    // PageTitle
+		image.Rect(1401, 255, 1851, 875), // Detail pane
+		image.Rect(1365, 224, 1366, 880), // 1-px ScrollTrack
+		image.Rect(1456, 315, 1500, 359), // DetailAvatar
+		image.Rect(1887, 1047, 1920, 1080),
+	}
+
+	for _, native := range []image.Point{
+		image.Pt(2560, 1440),
+		image.Pt(1280, 720),
+	} {
+		t.Run(pointString(native), func(t *testing.T) {
+			src := syntheticPatternRGBA(native)
+			sess := &fakeCanonicalBothSession{
+				fakeCanonicalBaseSession: &fakeCanonicalBaseSession{
+					frame: platform.Frame{
+						ID:       1,
+						Geometry: 7,
+						Image:    src,
+						Content:  image.Rectangle{Max: native},
+					},
+				},
+			}
+			view := wrapCanonicalSession(sess, native, canonical)
+			full, err := view.Frame(context.Background(), platform.FrameRequest{})
+			if err != nil {
+				t.Fatalf("Frame: %v", err)
+			}
+			if full.Image.Bounds() != (image.Rectangle{Max: canonical}) || full.Content != (image.Rectangle{Max: canonical}) {
+				t.Fatalf("full bounds=%v content=%v, want %v", full.Image.Bounds(), full.Content, canonical)
+			}
+
+			rf := view.(platform.RegionFramer)
+			for _, tile := range tiles {
+				got, err := rf.FrameRegion(context.Background(), platform.FrameRequest{}, tile)
+				if err != nil {
+					t.Fatalf("FrameRegion(%v): %v", tile, err)
+				}
+				if got.Image.Bounds() != tile || got.Content != (image.Rectangle{Max: canonical}) || got.Coverage != nil {
+					t.Fatalf("FrameRegion(%v) meta: bounds=%v content=%v coverage=%v", tile, got.Image.Bounds(), got.Content, got.Coverage)
+				}
+				want := cropRGBA(full.Image, tile)
+				if !bytes.Equal(got.Image.Pix, want.Pix) {
+					t.Fatalf("FrameRegion(%v) differs from full-frame crop", tile)
+				}
+			}
+
+			srf := view.(platform.SparseRegionFramer)
+			sparse, err := srf.FrameRegions(context.Background(), platform.FrameRequest{}, tiles)
+			if err != nil {
+				t.Fatalf("FrameRegions: %v", err)
+			}
+			if sparse.Coverage == nil || len(sparse.Coverage.Regions) != len(tiles) {
+				t.Fatalf("sparse coverage = %+v, want %d tiles", sparse.Coverage, len(tiles))
+			}
+			for _, tile := range tiles {
+				if !sparse.CoversRegion(tile) {
+					t.Fatalf("sparse frame does not cover tile %v", tile)
+				}
+				gotTile := cropRGBA(sparse.Image, tile)
+				wantTile := cropRGBA(full.Image, tile)
+				if !bytes.Equal(gotTile.Pix, wantTile.Pix) {
+					t.Fatalf("FrameRegions tile %v differs from full-frame crop", tile)
+				}
+			}
+
+			// Single-tile FrameRegions must behave like FrameRegion (no sparse Coverage).
+			single, err := srf.FrameRegions(context.Background(), platform.FrameRequest{}, []image.Rectangle{tiles[1]})
+			if err != nil {
+				t.Fatalf("FrameRegions(single): %v", err)
+			}
+			if single.Coverage != nil || single.Image.Bounds() != tiles[1] {
+				t.Fatalf("single FrameRegions: bounds=%v coverage=%v", single.Image.Bounds(), single.Coverage)
+			}
+			if !bytes.Equal(single.Image.Pix, cropRGBA(full.Image, tiles[1]).Pix) {
+				t.Fatalf("single FrameRegions differs from full-frame crop")
+			}
+
+			// Solid color invariance: uniform color must resample with zero drift.
+			solid := image.NewRGBA(image.Rectangle{Max: native})
+			c := color.RGBA{R: 123, G: 45, B: 200, A: 255}
+			for i := 0; i < len(solid.Pix); i += 4 {
+				solid.Pix[i], solid.Pix[i+1], solid.Pix[i+2], solid.Pix[i+3] = c.R, c.G, c.B, c.A
+			}
+			r := newCanonicalResampler(native, canonical)
+			dst := image.NewRGBA(image.Rect(0, 0, 64, 64))
+			r.resampleRect(solid, dst, dst.Bounds())
+			for i := 0; i < len(dst.Pix); i += 4 {
+				if dst.Pix[i] != c.R || dst.Pix[i+1] != c.G || dst.Pix[i+2] != c.B || dst.Pix[i+3] != c.A {
+					t.Fatalf("solid pixel drift at byte %d: got (%d,%d,%d,%d) want %v",
+						i, dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2], dst.Pix[i+3], c)
+				}
+			}
+		})
+	}
+}
+
+func TestCanonicalSessionViewCapabilitiesAndErrors(t *testing.T) {
+	canonical := image.Pt(1920, 1080)
+	native := image.Pt(2560, 1440)
+
+	base := &fakeCanonicalBaseSession{}
+	if got := wrapCanonicalSession(base, canonical, canonical); got != base {
+		t.Fatal("1920x1080 must pass through without wrapping")
+	}
+
+	vBase := wrapCanonicalSession(base, native, canonical)
+	if _, ok := vBase.(platform.RegionFramer); ok {
+		t.Fatal("base wrapper unexpectedly implements RegionFramer")
+	}
+	if _, ok := vBase.(platform.SparseRegionFramer); ok {
+		t.Fatal("base wrapper unexpectedly implements SparseRegionFramer")
+	}
+
+	vRegion := wrapCanonicalSession(&fakeCanonicalRegionSession{fakeCanonicalBaseSession: base}, native, canonical)
+	if _, ok := vRegion.(platform.RegionFramer); !ok {
+		t.Fatal("region wrapper missing RegionFramer")
+	}
+	if _, ok := vRegion.(platform.SparseRegionFramer); ok {
+		t.Fatal("region-only wrapper unexpectedly implements SparseRegionFramer")
+	}
+
+	vSparse := wrapCanonicalSession(&fakeCanonicalSparseSession{fakeCanonicalBaseSession: base}, native, canonical)
+	if _, ok := vSparse.(platform.RegionFramer); ok {
+		t.Fatal("sparse-only wrapper unexpectedly implements RegionFramer")
+	}
+	if _, ok := vSparse.(platform.SparseRegionFramer); !ok {
+		t.Fatal("sparse wrapper missing SparseRegionFramer")
+	}
+
+	vBoth := wrapCanonicalSession(&fakeCanonicalBothSession{fakeCanonicalBaseSession: base}, native, canonical)
+	if _, ok := vBoth.(platform.RegionFramer); !ok {
+		t.Fatal("both wrapper missing RegionFramer")
+	}
+	if _, ok := vBoth.(platform.SparseRegionFramer); !ok {
+		t.Fatal("both wrapper missing SparseRegionFramer")
+	}
+
+	// Wrong-size full frame is passed through unscaled, never stretched.
+	wrongSize := image.Pt(1600, 900)
+	base.frame = platform.Frame{
+		Image:   image.NewRGBA(image.Rectangle{Max: wrongSize}),
+		Content: image.Rectangle{Max: wrongSize},
+	}
+	got, err := vBoth.Frame(context.Background(), platform.FrameRequest{})
+	if err != nil {
+		t.Fatalf("Frame wrong size: %v", err)
+	}
+	if got.Image.Bounds().Size() != wrongSize || got.Content != (image.Rectangle{Max: wrongSize}) {
+		t.Fatalf("wrong-size frame was mutated: bounds=%v content=%v", got.Image.Bounds(), got.Content)
+	}
+
+	// Out-of-bounds regional capture returns CodeGeometryInvalid.
+	if _, err := vBoth.(platform.RegionFramer).FrameRegion(context.Background(), platform.FrameRequest{}, image.Rect(1900, 1000, 1930, 1080)); err == nil {
+		t.Fatal("out-of-bounds FrameRegion succeeded")
+	} else if f, ok := err.(*platform.Fault); !ok || f.Code != platform.CodeGeometryInvalid {
+		t.Fatalf("out-of-bounds FrameRegion err = %v, want CodeGeometryInvalid", err)
+	}
+
+	// Regional capture with wrong native Content returns CodeFrameConfigMismatch.
+	if _, err := vBoth.(platform.RegionFramer).FrameRegion(context.Background(), platform.FrameRequest{}, image.Rect(0, 0, 10, 10)); err == nil {
+		t.Fatal("wrong-content FrameRegion succeeded")
+	} else if f, ok := err.(*platform.Fault); !ok || f.Code != platform.CodeFrameConfigMismatch {
+		t.Fatalf("wrong-content FrameRegion err = %v, want CodeFrameConfigMismatch", err)
+	}
+}
+
+func TestCanonicalSessionViewDispatchMapping(t *testing.T) {
+	canonical := image.Pt(1920, 1080)
+	for _, tc := range []struct {
+		native image.Point
+		at     image.Point
+		wantAt image.Point
+		to     image.Point
+		wantTo image.Point
+	}{
+		{image.Pt(2560, 1440), image.Pt(0, 0), image.Pt(0, 0), image.Pt(1919, 1079), image.Pt(2559, 1439)},
+		{image.Pt(2560, 1440), image.Pt(960, 540), image.Pt(1280, 720), image.Pt(148, 929), image.Pt(198, 1239)},
+		{image.Pt(1280, 720), image.Pt(0, 0), image.Pt(0, 0), image.Pt(1919, 1079), image.Pt(1279, 719)},
+		{image.Pt(1280, 720), image.Pt(960, 540), image.Pt(640, 360), image.Pt(148, 929), image.Pt(99, 619)},
+	} {
+		base := &fakeCanonicalBaseSession{}
+		view := wrapCanonicalSession(base, tc.native, canonical)
+
+		res := view.Dispatch(platform.InputOp{Kind: platform.InputClick, At: tc.at})
+		if res.Status != platform.InputPosted || base.lastOp.At != tc.wantAt {
+			t.Fatalf("click %s: status=%s mapped=%v want %v", pointString(tc.native), res.Status, base.lastOp.At, tc.wantAt)
+		}
+
+		res = view.Dispatch(platform.InputOp{Kind: platform.InputScroll, At: tc.at, WheelSteps: -1})
+		if res.Status != platform.InputPosted || base.lastOp.At != tc.wantAt || base.lastOp.WheelSteps != -1 {
+			t.Fatalf("scroll %s: status=%s op=%+v", pointString(tc.native), res.Status, base.lastOp)
+		}
+
+		res = view.Dispatch(platform.InputOp{Kind: platform.InputDrag, At: tc.at, To: tc.to})
+		if res.Status != platform.InputPosted || base.lastOp.At != tc.wantAt || base.lastOp.To != tc.wantTo {
+			t.Fatalf("drag %s: status=%s at=%v to=%v want (%v,%v)", pointString(tc.native), res.Status, base.lastOp.At, base.lastOp.To, tc.wantAt, tc.wantTo)
+		}
+
+		res = view.Dispatch(platform.InputOp{Kind: platform.InputKeyPress, Key: platform.KeyEscape})
+		if res.Status != platform.InputPosted || base.lastOp.Key != platform.KeyEscape {
+			t.Fatalf("keyPress %s: status=%s op=%+v", pointString(tc.native), res.Status, base.lastOp)
+		}
+
+		before := base.disPatch
+		res = view.Dispatch(platform.InputOp{Kind: platform.InputClick, At: image.Pt(1920, 100)})
+		if res.Status != platform.InputNotDispatched || res.Denial == nil || res.Denial.Code != platform.CodeInvalidOperation || base.disPatch != before {
+			t.Fatalf("out-of-bounds click %s: res=%+v dispatches=%d/%d", pointString(tc.native), res, base.disPatch, before)
+		}
+	}
+}
+
+func TestCanonicalPrecheckMismatchReportsNativeExpected(t *testing.T) {
+	profile, err := WindowsStorageProfileFor(image.Pt(2560, 1440))
+	if err != nil {
+		t.Fatalf("WindowsStorageProfileFor(2560x1440): %v", err)
+	}
+	inv := profile.Inventory(false)
+	wrong := image.Pt(1600, 900)
+	sess := &fakeCanonicalBaseSession{
+		obs: platform.Observation{Ready: true, Geometry: 3},
+		frame: platform.Frame{
+			ID:       1,
+			Geometry: 3,
+			Image:    image.NewRGBA(image.Rectangle{Max: wrong}),
+			Content:  image.Rectangle{Max: wrong},
+		},
+	}
+	err = inv.Precheck(context.Background(), sess)
+	if err == nil {
+		t.Fatal("Precheck unexpectedly accepted 1600x900 for 2560x1440 profile")
+	}
+	f, ok := err.(*scan.FaultError)
+	if !ok || f.Code != platform.CodeFrameConfigMismatch {
+		t.Fatalf("Precheck err = %v, want CodeFrameConfigMismatch", err)
+	}
+	if f.Params["expectedImage"] != "2560x1440" || f.Params["image"] != "1600x900" {
+		t.Fatalf("Precheck params = %+v, want expectedImage=2560x1440 image=1600x900", f.Params)
+	}
+	if !strings.Contains(f.Params["allowed"], "2560x1440") || !strings.Contains(f.Params["allowed"], "1280x720") {
+		t.Fatalf("Precheck allowed = %q, want storage open tiers", f.Params["allowed"])
+	}
+}
+
+func BenchmarkCanonicalResampleFull2560x1440(b *testing.B) {
+	benchmarkCanonicalResample(b, image.Pt(2560, 1440), image.Rect(0, 0, 1920, 1080))
+}
+
+func BenchmarkCanonicalResampleDetail2560x1440(b *testing.B) {
+	benchmarkCanonicalResample(b, image.Pt(2560, 1440), image.Rect(1401, 255, 1851, 875))
+}
+
+func BenchmarkCanonicalResampleFull1280x720(b *testing.B) {
+	benchmarkCanonicalResample(b, image.Pt(1280, 720), image.Rect(0, 0, 1920, 1080))
+}
+
+func BenchmarkCanonicalResampleDetail1280x720(b *testing.B) {
+	benchmarkCanonicalResample(b, image.Pt(1280, 720), image.Rect(1401, 255, 1851, 875))
+}
+
+func benchmarkCanonicalResample(b *testing.B, native image.Point, dstRect image.Rectangle) {
+	src := syntheticPatternRGBA(native)
+	r := newCanonicalResampler(native, image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	dst := image.NewRGBA(dstRect)
+	b.ResetTimer()
+	for b.Loop() {
+		r.resampleRect(src, dst, dstRect)
+	}
+}

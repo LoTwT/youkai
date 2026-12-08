@@ -1,0 +1,633 @@
+package collect
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"math"
+	"time"
+
+	"github.com/LoTwT/youkai/internal/platform"
+)
+
+// openStorageClientTiers is the subset of referenceClientTiers opened for the
+// Windows local drive-storage page. Non-1080p tiers run through the
+// canonical-1080p session view (area-box downscale above 1080p, separable
+// Catmull-Rom upscale below 1080p) so every calibrated 1920x1080 stencil,
+// slot-badge mask, LDA classifier and avatar disc geometry operates on one
+// reference canvas. The legacy warehouse entry keeps its own openClientTiers
+// whitelist (1920x1080 only).
+var openStorageClientTiers = [...]DisplayTier{
+	{Name: "2560x1440", Client: image.Pt(2560, 1440)},
+	{Name: "1920x1080", Client: image.Pt(1920, 1080)},
+	{Name: "1280x720", Client: image.Pt(1280, 720)},
+}
+
+// OpenStorageClientTiers returns a copy of the opened Windows drive-storage
+// display tiers.
+func OpenStorageClientTiers() []DisplayTier {
+	out := make([]DisplayTier, len(openStorageClientTiers))
+	copy(out, openStorageClientTiers[:])
+	return out
+}
+
+func openStorageTierNames() string {
+	out := ""
+	for i, tier := range openStorageClientTiers {
+		if i > 0 {
+			out += ", "
+		}
+		out += tier.Name
+	}
+	return out
+}
+
+func openStorageClientTier(client image.Point) (DisplayTier, error) {
+	for _, tier := range openStorageClientTiers {
+		if tier.Client == client {
+			return tier, nil
+		}
+	}
+	for _, tier := range referenceClientTiers {
+		if tier.Client == client {
+			return DisplayTier{}, fmt.Errorf(
+				"collect: windows storage: display tier %s is not opened yet (open tiers: %s)",
+				tier.Name, openStorageTierNames())
+		}
+	}
+	return DisplayTier{}, fmt.Errorf(
+		"collect: windows storage: client area %dx%d is not one of the 16:9 tiers (%s; open tiers: %s)",
+		client.X, client.Y, tierNames(), openStorageTierNames())
+}
+
+// WindowsStorageDisplayPolicy builds the Windows local drive-storage page's
+// precheck and readiness contract: all known 16:9 reference tiers, the opened
+// drive-storage tiers, and occlusion probes derived from StorageLayout mapped
+// to each opened tier's native client area.
+func WindowsStorageDisplayPolicy() (platform.WindowDisplayPolicy, error) {
+	var policy platform.WindowDisplayPolicy
+	for _, tier := range ReferenceClientTiers() {
+		policy.KnownTiers = append(policy.KnownTiers, platform.ClientTier{Name: tier.Name, Client: tier.Client})
+	}
+	policy.Probes = make(map[image.Point]platform.WindowProbes, len(openStorageClientTiers))
+	layout := StorageLayout()
+	for _, tier := range OpenStorageClientTiers() {
+		probes, err := storageClientProbes(layout, tier.Client)
+		if err != nil {
+			return platform.WindowDisplayPolicy{}, fmt.Errorf("collect: storage display policy: %s: %w", tier.Name, err)
+		}
+		policy.OpenTiers = append(policy.OpenTiers, platform.ClientTier{Name: tier.Name, Client: tier.Client})
+		policy.Probes[tier.Client] = probes
+	}
+	return policy, nil
+}
+
+func storageClientProbes(canonical Layout, native image.Point) (platform.WindowProbes, error) {
+	w, h := native.X, native.Y
+	if w <= 0 || h <= 0 {
+		return platform.WindowProbes{}, fmt.Errorf("native client size %dx%d is invalid", w, h)
+	}
+	inside := image.Rectangle{Max: native}
+	mapPt := func(p image.Point) image.Point {
+		return scaleCanonicalPoint(p, canonical.Image, native)
+	}
+	cornerX := maxInt(1, w/80) // 24 at 1920
+	cornerY := maxInt(1, h/45) // 24 at 1080
+	viewX := maxInt(1, w/480)  // 4 at 1920
+	viewY := maxInt(1, h/270)  // 4 at 1080
+	barY := h - maxInt(1, h*52/1080)
+
+	listMin := mapPt(canonical.ListViewport.Min)
+	listMax := mapPt(image.Pt(canonical.ListViewport.Max.X-1, canonical.ListViewport.Max.Y-1))
+	scrollX := canonical.ScrollTrack.Min.X + canonical.ScrollTrack.Dx()/2
+
+	var probes []platform.ProbePoint
+	add := func(name string, at image.Point) error {
+		if !at.In(inside) {
+			return fmt.Errorf("probe %q at %v is outside the %dx%d client", name, at, w, h)
+		}
+		probes = append(probes, platform.ProbePoint{Name: name, At: at})
+		return nil
+	}
+	points := []struct {
+		name string
+		at   image.Point
+	}{
+		{"corner-top-left", image.Pt(cornerX, cornerY)},
+		{"corner-top-right", image.Pt(w-1-cornerX, cornerY)},
+		{"corner-bottom-left", image.Pt(cornerX, h-1-cornerY)},
+		{"corner-bottom-right", image.Pt(w-1-cornerX, h-1-cornerY)},
+		{"bottom-button-bar", image.Pt(w/2, barY)},
+		{"scrollbar-top", mapPt(image.Pt(scrollX, canonical.ScrollTrack.Min.Y+1))},
+		{"scrollbar-bottom", mapPt(image.Pt(scrollX, canonical.ScrollTrack.Max.Y-2))},
+		{"detail-pane", mapPt(rectCenter(canonical.DetailLines[0].Rect))},
+		{"filter-button", mapPt(canonical.FilterButton)},
+		{"list-top-left", image.Pt(listMin.X+viewX, listMin.Y+viewY)},
+		{"list-top-right", image.Pt(listMax.X-viewX, listMin.Y+viewY)},
+		{"list-bottom-left", image.Pt(listMin.X+viewX, listMax.Y-viewY)},
+		{"list-bottom-right", image.Pt(listMax.X-viewX, listMax.Y-viewY)},
+	}
+	for _, p := range points {
+		if err := add(p.name, p.at); err != nil {
+			return platform.WindowProbes{}, err
+		}
+	}
+	topMargin := maxInt(1, h*24/1080)
+	return platform.WindowProbes{
+		Occlusion: probes,
+		EdgeMargins: platform.EdgeMargins{
+			Top: topMargin,
+		},
+	}, nil
+}
+
+// scaleCanonicalPoint maps a canonical-canvas pixel center onto the native
+// client pixel grid. Caller must ensure p lies inside canonical.
+func scaleCanonicalPoint(p, canonical, native image.Point) image.Point {
+	x := int(math.Floor((float64(p.X) + 0.5) * float64(native.X) / float64(canonical.X)))
+	y := int(math.Floor((float64(p.Y) + 0.5) * float64(native.Y) / float64(canonical.Y)))
+	if x < 0 {
+		x = 0
+	} else if x >= native.X {
+		x = native.X - 1
+	}
+	if y < 0 {
+		y = 0
+	} else if y >= native.Y {
+		y = native.Y - 1
+	}
+	return image.Pt(x, y)
+}
+
+const (
+	resampleWeightShift = 14
+	resampleWeightScale = 1 << resampleWeightShift // 16384
+	resampleInterShift  = 7                        // keeps 7 fractional bits between H and V passes
+	resampleFinalShift  = resampleWeightShift*2 - resampleInterShift
+	resampleFinalRound  = 1 << (resampleFinalShift - 1)
+)
+
+type resampleTap struct {
+	start   int
+	weights []int32
+}
+
+// canonicalResampler maps native client captures onto the canonical 1920x1080
+// canvas using exact global 1D separable tap tables. Because taps depend only
+// on global destination coordinates, resampling any sub-rectangle produces the
+// exact same bytes as resampling the full frame and cropping to that rectangle.
+type canonicalResampler struct {
+	srcSize  image.Point
+	dstSize  image.Point
+	xTaps    []resampleTap
+	yTaps    []resampleTap
+	maxYTaps int
+}
+
+func newCanonicalResampler(srcSize, dstSize image.Point) *canonicalResampler {
+	xTaps := buildAxisTaps(srcSize.X, dstSize.X)
+	yTaps := buildAxisTaps(srcSize.Y, dstSize.Y)
+	maxY := 1
+	for _, t := range yTaps {
+		if len(t.weights) > maxY {
+			maxY = len(t.weights)
+		}
+	}
+	return &canonicalResampler{
+		srcSize:  srcSize,
+		dstSize:  dstSize,
+		xTaps:    xTaps,
+		yTaps:    yTaps,
+		maxYTaps: maxY,
+	}
+}
+
+func buildAxisTaps(srcN, dstN int) []resampleTap {
+	switch {
+	case srcN == dstN:
+		taps := make([]resampleTap, dstN)
+		for i := range dstN {
+			taps[i] = resampleTap{start: i, weights: []int32{resampleWeightScale}}
+		}
+		return taps
+	case srcN > dstN:
+		return buildAreaTaps(srcN, dstN)
+	default:
+		return buildCatmullRomTaps(srcN, dstN)
+	}
+}
+
+// buildAreaTaps computes exact 1D box-area integration taps for downscaling.
+// Each destination pixel d integrates over [d*srcN/dstN, (d+1)*srcN/dstN].
+func buildAreaTaps(srcN, dstN int) []resampleTap {
+	taps := make([]resampleTap, dstN)
+	scale := float64(srcN) / float64(dstN)
+	for d := range dstN {
+		startF := float64(d) * scale
+		endF := float64(d+1) * scale
+		first := int(math.Floor(startF))
+		last := int(math.Ceil(endF)) - 1
+		if first < 0 {
+			first = 0
+		}
+		if last >= srcN {
+			last = srcN - 1
+		}
+		if last < first {
+			last = first
+		}
+		raw := make([]float64, last-first+1)
+		for s := first; s <= last; s++ {
+			lo := math.Max(startF, float64(s))
+			hi := math.Min(endF, float64(s+1))
+			if hi > lo {
+				raw[s-first] = hi - lo
+			}
+		}
+		taps[d] = finalizeTap(first, raw)
+	}
+	return taps
+}
+
+// buildCatmullRomTaps computes separable Catmull-Rom (Keys cubic a=-0.5) taps
+// for upscaling, with center-aligned sampling and clamped border weights.
+func buildCatmullRomTaps(srcN, dstN int) []resampleTap {
+	taps := make([]resampleTap, dstN)
+	scale := float64(srcN) / float64(dstN)
+	for d := range dstN {
+		pos := (float64(d)+0.5)*scale - 0.5
+		base := int(math.Floor(pos))
+		t := pos - float64(base)
+		t2 := t * t
+		t3 := t2 * t
+		coeff := [4]float64{
+			-0.5*t + t2 - 0.5*t3,
+			1.0 - 2.5*t2 + 1.5*t3,
+			0.5*t + 2.0*t2 - 1.5*t3,
+			-0.5*t2 + 0.5*t3,
+		}
+		minS := srcN - 1
+		maxS := 0
+		var indices [4]int
+		for k := range 4 {
+			s := base - 1 + k
+			if s < 0 {
+				s = 0
+			} else if s >= srcN {
+				s = srcN - 1
+			}
+			indices[k] = s
+			if s < minS {
+				minS = s
+			}
+			if s > maxS {
+				maxS = s
+			}
+		}
+		raw := make([]float64, maxS-minS+1)
+		for k := range 4 {
+			raw[indices[k]-minS] += coeff[k]
+		}
+		taps[d] = finalizeTap(minS, raw)
+	}
+	return taps
+}
+
+// finalizeTap normalizes floating-point weights to sum exactly to
+// resampleWeightScale and trims leading/trailing zero-weight entries.
+func finalizeTap(start int, raw []float64) resampleTap {
+	sum := 0.0
+	for _, w := range raw {
+		sum += w
+	}
+	if sum == 0 {
+		return resampleTap{start: start, weights: []int32{resampleWeightScale}}
+	}
+	weights := make([]int32, len(raw))
+	intSum := int32(0)
+	bestIdx := 0
+	bestAbs := -1.0
+	for i, w := range raw {
+		norm := w / sum
+		if math.Abs(norm) > bestAbs {
+			bestAbs = math.Abs(norm)
+			bestIdx = i
+		}
+		q := int32(math.Round(norm * resampleWeightScale))
+		weights[i] = q
+		intSum += q
+	}
+	weights[bestIdx] += resampleWeightScale - intSum
+
+	lo := 0
+	for lo < len(weights)-1 && weights[lo] == 0 {
+		lo++
+	}
+	hi := len(weights)
+	for hi > lo+1 && weights[hi-1] == 0 {
+		hi--
+	}
+	trimmed := make([]int32, hi-lo)
+	copy(trimmed, weights[lo:hi])
+	return resampleTap{start: start + lo, weights: trimmed}
+}
+
+// supportRect returns the exact native source rectangle required to resample
+// dstRect onto the canonical canvas.
+func (r *canonicalResampler) supportRect(dstRect image.Rectangle) image.Rectangle {
+	minX, maxX := r.srcSize.X, 0
+	for x := dstRect.Min.X; x < dstRect.Max.X; x++ {
+		t := r.xTaps[x]
+		if t.start < minX {
+			minX = t.start
+		}
+		if end := t.start + len(t.weights); end > maxX {
+			maxX = end
+		}
+	}
+	minY, maxY := r.srcSize.Y, 0
+	for y := dstRect.Min.Y; y < dstRect.Max.Y; y++ {
+		t := r.yTaps[y]
+		if t.start < minY {
+			minY = t.start
+		}
+		if end := t.start + len(t.weights); end > maxY {
+			maxY = end
+		}
+	}
+	return image.Rect(minX, minY, maxX, maxY)
+}
+
+// resampleRect resamples pixels needed for dstRect from src into dst using a
+// streaming row ring buffer. Caller guarantees dstRect is non-empty, inside
+// dst.Bounds(), inside r.dstSize, and supportRect(dstRect) is inside src.Bounds().
+func (r *canonicalResampler) resampleRect(src, dst *image.RGBA, dstRect image.Rectangle) {
+	w := dstRect.Dx()
+	cacheRows := r.maxYTaps
+	rowStride := w * 4
+	cache := make([]int32, cacheRows*rowStride)
+	cachedY := make([]int, cacheRows)
+	for i := range cachedY {
+		cachedY[i] = -1
+	}
+
+	xTaps := r.xTaps[dstRect.Min.X:dstRect.Max.X]
+	srcMinX := src.Rect.Min.X
+	srcMinY := src.Rect.Min.Y
+	srcStride := src.Stride
+	srcPix := src.Pix
+
+	filterRow := func(srcY int, out []int32) {
+		rowOff := (srcY - srcMinY) * srcStride
+		for dx, xt := range xTaps {
+			var rAcc, gAcc, bAcc, aAcc int32
+			off := rowOff + (xt.start-srcMinX)*4
+			for _, wt := range xt.weights {
+				rAcc += int32(srcPix[off]) * wt
+				gAcc += int32(srcPix[off+1]) * wt
+				bAcc += int32(srcPix[off+2]) * wt
+				aAcc += int32(srcPix[off+3]) * wt
+				off += 4
+			}
+			o := dx * 4
+			out[o] = (rAcc + (1 << (resampleInterShift - 1))) >> resampleInterShift
+			out[o+1] = (gAcc + (1 << (resampleInterShift - 1))) >> resampleInterShift
+			out[o+2] = (bAcc + (1 << (resampleInterShift - 1))) >> resampleInterShift
+			out[o+3] = (aAcc + (1 << (resampleInterShift - 1))) >> resampleInterShift
+		}
+	}
+
+	for dy := dstRect.Min.Y; dy < dstRect.Max.Y; dy++ {
+		yt := r.yTaps[dy]
+		for k := range len(yt.weights) {
+			sy := yt.start + k
+			slot := sy % cacheRows
+			if cachedY[slot] != sy {
+				filterRow(sy, cache[slot*rowStride:(slot+1)*rowStride])
+				cachedY[slot] = sy
+			}
+		}
+
+		dstOff := dst.PixOffset(dstRect.Min.X, dy)
+		for dx := range w {
+			var rAcc, gAcc, bAcc, aAcc int32
+			o := dx * 4
+			for k, wy := range yt.weights {
+				slot := (yt.start + k) % cacheRows
+				base := slot*rowStride + o
+				rAcc += cache[base] * wy
+				gAcc += cache[base+1] * wy
+				bAcc += cache[base+2] * wy
+				aAcc += cache[base+3] * wy
+			}
+			dst.Pix[dstOff] = clampUint8((rAcc + resampleFinalRound) >> resampleFinalShift)
+			dst.Pix[dstOff+1] = clampUint8((gAcc + resampleFinalRound) >> resampleFinalShift)
+			dst.Pix[dstOff+2] = clampUint8((bAcc + resampleFinalRound) >> resampleFinalShift)
+			dst.Pix[dstOff+3] = clampUint8((aAcc + resampleFinalRound) >> resampleFinalShift)
+			dstOff += 4
+		}
+	}
+}
+
+func clampUint8(v int32) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 255 {
+		return 255
+	}
+	return uint8(v)
+}
+
+// wrapCanonicalSession adapts a native-resolution platform session onto the
+// canonical 1920x1080 canvas when native != canonical. At native == canonical
+// (or when native is unset) it returns sess unchanged with zero overhead.
+// Optional RegionFramer and SparseRegionFramer capabilities are preserved
+// strictly: the returned view implements an optional interface if and only if
+// sess does.
+func wrapCanonicalSession(sess platform.Session, native, canonical image.Point) SessionView {
+	if sess == nil || native == (image.Point{}) || native == canonical {
+		return sess
+	}
+	base := &canonicalSessionView{
+		inner:     sess,
+		native:    native,
+		canonical: canonical,
+		resampler: newCanonicalResampler(native, canonical),
+	}
+	rf, hasRegion := sess.(platform.RegionFramer)
+	srf, hasSparse := sess.(platform.SparseRegionFramer)
+	switch {
+	case hasRegion && hasSparse:
+		return &canonicalSparseRegionSessionView{canonicalSessionView: base, rf: rf, srf: srf}
+	case hasRegion:
+		return &canonicalRegionSessionView{canonicalSessionView: base, rf: rf}
+	case hasSparse:
+		return &canonicalSparseSessionView{canonicalSessionView: base, srf: srf}
+	default:
+		return base
+	}
+}
+
+type canonicalSessionView struct {
+	inner     SessionView
+	native    image.Point
+	canonical image.Point
+	resampler *canonicalResampler
+}
+
+func (v *canonicalSessionView) Observe() (platform.Observation, error) {
+	return v.inner.Observe()
+}
+
+func (v *canonicalSessionView) Frame(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+	f, err := v.inner.Frame(ctx, req)
+	if err != nil {
+		return f, err
+	}
+	wantNative := image.Rectangle{Max: v.native}
+	// Do not stretch an unexpected resolution or cropped frame; return it
+	// unchanged so Precheck reports the exact native configuration mismatch.
+	if f.Image == nil || f.Image.Bounds() != wantNative || f.Content != wantNative || f.Coverage != nil {
+		return f, nil
+	}
+	canonicalRect := image.Rectangle{Max: v.canonical}
+	dst := image.NewRGBA(canonicalRect)
+	v.resampler.resampleRect(f.Image, dst, canonicalRect)
+	f.Image = dst
+	f.Content = canonicalRect
+	return f, nil
+}
+
+func (v *canonicalSessionView) Dispatch(op platform.InputOp) platform.InputResult {
+	canonicalRect := image.Rectangle{Max: v.canonical}
+	denyPoint := func(label string, p image.Point) platform.InputResult {
+		now := time.Now()
+		return platform.InputResult{
+			Status: platform.InputNotDispatched,
+			Denial: platform.NewFault(platform.CodeInvalidOperation, fmt.Sprintf(
+				"collect: canonical session: %s point %v is outside canonical canvas %s",
+				label, p, pointString(v.canonical))),
+			StartedAt:  now,
+			FinishedAt: now,
+		}
+	}
+	switch op.Kind {
+	case platform.InputClick, platform.InputScroll:
+		if !op.At.In(canonicalRect) {
+			return denyPoint("input", op.At)
+		}
+		op.At = scaleCanonicalPoint(op.At, v.canonical, v.native)
+	case platform.InputDrag:
+		if !op.At.In(canonicalRect) {
+			return denyPoint("drag start", op.At)
+		}
+		if !op.To.In(canonicalRect) {
+			return denyPoint("drag end", op.To)
+		}
+		op.At = scaleCanonicalPoint(op.At, v.canonical, v.native)
+		op.To = scaleCanonicalPoint(op.To, v.canonical, v.native)
+	}
+	return v.inner.Dispatch(op)
+}
+
+func (v *canonicalSessionView) frameRegion(ctx context.Context, rf platform.RegionFramer, req platform.FrameRequest, region image.Rectangle) (platform.Frame, error) {
+	canonicalRect := image.Rectangle{Max: v.canonical}
+	if region.Empty() || !region.In(canonicalRect) {
+		return platform.Frame{}, platform.NewFault(platform.CodeGeometryInvalid,
+			fmt.Sprintf("collect: canonical session: capture region %v is empty or outside %s", region, pointString(v.canonical)))
+	}
+	nativeRegion := v.resampler.supportRect(region)
+	f, err := rf.FrameRegion(ctx, req, nativeRegion)
+	if err != nil {
+		return f, err
+	}
+	wantNative := image.Rectangle{Max: v.native}
+	if f.Content != wantNative || !f.CoversRegion(nativeRegion) {
+		return platform.Frame{}, platform.NewFault(platform.CodeFrameConfigMismatch,
+			fmt.Sprintf("collect: canonical session: regional frame (content %v) does not cover native support %v", f.Content, nativeRegion))
+	}
+	dst := image.NewRGBA(region)
+	v.resampler.resampleRect(f.Image, dst, region)
+	f.Image = dst
+	f.Content = canonicalRect
+	f.Coverage = nil
+	return f, nil
+}
+
+func (v *canonicalSessionView) frameRegions(ctx context.Context, srf platform.SparseRegionFramer, req platform.FrameRequest, regions []image.Rectangle) (platform.Frame, error) {
+	canonicalRect := image.Rectangle{Max: v.canonical}
+	if len(regions) == 0 {
+		return platform.Frame{}, platform.NewFault(platform.CodeGeometryInvalid,
+			"collect: canonical session: regional capture requires at least one region")
+	}
+	nativeRegions := make([]image.Rectangle, len(regions))
+	var canonicalBounds image.Rectangle
+	for i, r := range regions {
+		if r.Empty() || !r.In(canonicalRect) {
+			return platform.Frame{}, platform.NewFault(platform.CodeGeometryInvalid,
+				fmt.Sprintf("collect: canonical session: capture region %v is empty or outside %s", r, pointString(v.canonical)))
+		}
+		nativeRegions[i] = v.resampler.supportRect(r)
+		canonicalBounds = canonicalBounds.Union(r)
+	}
+	f, err := srf.FrameRegions(ctx, req, nativeRegions)
+	if err != nil {
+		return f, err
+	}
+	wantNative := image.Rectangle{Max: v.native}
+	if f.Content != wantNative {
+		return platform.Frame{}, platform.NewFault(platform.CodeFrameConfigMismatch,
+			fmt.Sprintf("collect: canonical session: sparse frame content %v does not match native %v", f.Content, wantNative))
+	}
+	for _, nr := range nativeRegions {
+		if !f.CoversRegion(nr) {
+			return platform.Frame{}, platform.NewFault(platform.CodeFrameConfigMismatch,
+				fmt.Sprintf("collect: canonical session: sparse frame does not cover native support %v", nr))
+		}
+	}
+	dst := image.NewRGBA(canonicalBounds)
+	for _, r := range regions {
+		v.resampler.resampleRect(f.Image, dst, r)
+	}
+	f.Image = dst
+	f.Content = canonicalRect
+	if len(regions) > 1 {
+		f.Coverage = &platform.FrameCoverage{Regions: append([]image.Rectangle(nil), regions...)}
+	} else {
+		f.Coverage = nil
+	}
+	return f, nil
+}
+
+type canonicalRegionSessionView struct {
+	*canonicalSessionView
+	rf platform.RegionFramer
+}
+
+func (v *canonicalRegionSessionView) FrameRegion(ctx context.Context, req platform.FrameRequest, region image.Rectangle) (platform.Frame, error) {
+	return v.frameRegion(ctx, v.rf, req, region)
+}
+
+type canonicalSparseSessionView struct {
+	*canonicalSessionView
+	srf platform.SparseRegionFramer
+}
+
+func (v *canonicalSparseSessionView) FrameRegions(ctx context.Context, req platform.FrameRequest, regions []image.Rectangle) (platform.Frame, error) {
+	return v.frameRegions(ctx, v.srf, req, regions)
+}
+
+type canonicalSparseRegionSessionView struct {
+	*canonicalSessionView
+	rf  platform.RegionFramer
+	srf platform.SparseRegionFramer
+}
+
+func (v *canonicalSparseRegionSessionView) FrameRegion(ctx context.Context, req platform.FrameRequest, region image.Rectangle) (platform.Frame, error) {
+	return v.frameRegion(ctx, v.rf, req, region)
+}
+
+func (v *canonicalSparseRegionSessionView) FrameRegions(ctx context.Context, req platform.FrameRequest, regions []image.Rectangle) (platform.Frame, error) {
+	return v.frameRegions(ctx, v.srf, req, regions)
+}

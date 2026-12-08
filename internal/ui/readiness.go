@@ -528,7 +528,11 @@ func readinessResolutionRow(check app.ReadinessCheck) readinessRow {
 	current := readinessSizeText(check.Current)
 	required := readinessSizeText(check.Required)
 	if required != "" {
-		required = strings.Join(strings.Split(required, ","), " 或 ")
+		parts := strings.Split(required, ",")
+		for i, part := range parts {
+			parts[i] = strings.TrimSpace(part)
+		}
+		required = strings.Join(parts, " 或 ")
 	}
 	switch check.Verdict {
 	case app.ReadinessSatisfied:

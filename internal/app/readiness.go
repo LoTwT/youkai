@@ -248,7 +248,11 @@ func (g *GameScanSource) CheckReadiness(target *TargetCandidate) (platform.Readi
 	}
 	req := platform.ReadinessRequest{Target: g.Target}
 	if g.Client == record.ClientWindowsLocal {
-		policy, err := collect.WindowsLocalDisplayPolicy()
+		policyFn := g.DisplayPolicy
+		if policyFn == nil {
+			policyFn = collect.WindowsLocalDisplayPolicy
+		}
+		policy, err := policyFn()
 		if err != nil {
 			return platform.ReadinessReport{}, fmt.Errorf("app: readiness: display policy: %w", err)
 		}

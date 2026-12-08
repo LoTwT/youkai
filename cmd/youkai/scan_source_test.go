@@ -111,7 +111,22 @@ func TestScanSourceWindowsDriveStorageDiscoversTarget(t *testing.T) {
 	if got := [4]image.Point{inv.Layout.FilterButton, inv.Layout.PanelReset, inv.Layout.PanelS, inv.Layout.PanelClose}; got != [4]image.Point{{X: 148, Y: 929}, {X: 1431, Y: 1028}, {X: 1425, Y: 441}, {X: 148, Y: 929}} {
 		t.Fatalf("installed panel clicks differ from the drive-storage inputs: %v", got)
 	}
-	if _, err := game.TraversalForClient(image.Pt(1280, 720)); err == nil {
+	if game.DisplayPolicy == nil {
+		t.Fatal("the installed drive-storage source has no display policy")
+	}
+	policy, err := game.DisplayPolicy()
+	if err != nil {
+		t.Fatalf("DisplayPolicy: %v", err)
+	}
+	if len(policy.OpenTiers) != len(collect.OpenStorageClientTiers()) {
+		t.Fatalf("DisplayPolicy open tiers = %+v, want %+v", policy.OpenTiers, collect.OpenStorageClientTiers())
+	}
+	for _, tier := range collect.OpenStorageClientTiers() {
+		if _, err := game.TraversalForClient(tier.Client); err != nil {
+			t.Fatalf("opened storage tier %s failed: %v", tier.Name, err)
+		}
+	}
+	if _, err := game.TraversalForClient(image.Pt(1600, 900)); err == nil {
 		t.Fatal("an unopened display tier obtained an installed traversal")
 	}
 	scoped, err := game.NewScanForRescan(&target, app.RescanRequest{SourceRecordID: "source", Positions: []int{3}})

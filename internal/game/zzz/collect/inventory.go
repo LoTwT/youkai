@@ -43,6 +43,10 @@ type Inventory struct {
 	fastStorageScroll bool
 	// focusedStorageDetail enables regional pre-click checks and focused detail attribution.
 	focusedStorageDetail bool
+	// nativeClient, when non-zero and different from Layout.Image, adapts the
+	// session onto the canonical Layout.Image canvas while mapping dispatched
+	// coordinates back to native client pixels.
+	nativeClient image.Point
 	// RequirePanelRangeProof enables the reset and S effect gates for a
 	// profile with calibrated PanelEvidence.Range. The legacy path can
 	// collect observations with unproven range and partial coverage.
@@ -412,6 +416,10 @@ type positionScope struct {
 // Collect prepares every position itself (filter reset and top evidence).
 // Failures carry anchorsMissing or pageUnverified; the matcher's evidence
 // rides along.
+func (inv *Inventory) sessionView(sess platform.Session) SessionView {
+	return wrapCanonicalSession(sess, inv.nativeClient, inv.Layout.Image)
+}
+
 func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error {
 	if _, err := inv.positionOrder(); err != nil {
 		return scan.NewFault(platform.CodeInvalidOperation, fmt.Errorf("collect: precheck: %w", err))
@@ -419,7 +427,7 @@ func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error
 	if err := inv.Layout.Validate(); err != nil {
 		return scan.NewFault(CodeAnchorsMissing, err)
 	}
-	var view SessionView = sess
+	view := inv.sessionView(sess)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -448,22 +456,30 @@ func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error
 	}
 	if !inv.Layout.MatchesFrame(frame.Image.Bounds().Size(), frame.Content) {
 		client := "windowsLocal"
+		expectedImage := inv.Layout.Image
+		expectedContent := inv.Layout.Content
+		if inv.nativeClient != (image.Point{}) && inv.nativeClient != inv.Layout.Image {
+			expectedImage = inv.nativeClient
+			expectedContent = image.Rectangle{Max: inv.nativeClient}
+		}
 		params := map[string]string{
 			"client":          client,
 			"image":           pointString(frame.Image.Bounds().Size()),
 			"content":         rectString(frame.Content),
-			"expectedImage":   pointString(inv.Layout.Image),
-			"expectedContent": rectString(inv.Layout.Content),
+			"expectedImage":   pointString(expectedImage),
+			"expectedContent": rectString(expectedContent),
 		}
 		if strings.HasPrefix(inv.Layout.Name, "maccloud") {
 			client = "macosCloud"
 			params["client"] = client
+		} else if inv.storagePage() {
+			params["allowed"] = openStorageTierNames()
 		} else {
 			params["allowed"] = openTierNames()
 		}
 		return scan.NewFaultWithParams(platform.CodeFrameConfigMismatch, fmt.Errorf(
 			"collect: precheck: the captured configuration (image %v, content %v) is not this layout's (image %v, content %v)",
-			boundsOrNil(frame.Image), frame.Content, inv.Layout.Image, inv.Layout.Content),
+			boundsOrNil(frame.Image), frame.Content, expectedImage, expectedContent),
 			params)
 	}
 	if !inv.Layout.FitsContent(frame.Content) {
@@ -645,7 +661,7 @@ func (inv *Inventory) updateCoverage() {
 // Collect implements Traversal: run the navigation state machine on the
 // prepared session.
 func (inv *Inventory) Collect(ctx context.Context, sess platform.Session, h *scan.ControllerHandle) error {
-	var view SessionView = sess
+	view := inv.sessionView(sess)
 	run := &inventoryRun{
 		inv:  inv,
 		view: view,
