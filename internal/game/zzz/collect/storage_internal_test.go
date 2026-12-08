@@ -328,3 +328,160 @@ func TestStoragePositionGuards(t *testing.T) {
 		t.Fatalf("conflicting detail code = %q", faultDiagnosticCode(err))
 	}
 }
+
+func TestStorageAvatarGeometryAndMatchSpec(t *testing.T) {
+	layout := StorageLayout()
+	if !layout.DetailAvatar.In(layout.Content) {
+		t.Fatalf("DetailAvatar %v escapes Content %v", layout.DetailAvatar, layout.Content)
+	}
+	if layout.DetailAvatar.Overlaps(layout.DetailPositionBadge) {
+		t.Fatalf("DetailAvatar %v overlaps DetailPositionBadge %v", layout.DetailAvatar, layout.DetailPositionBadge)
+	}
+	for _, line := range layout.DetailLines {
+		if line.Role == LineName && layout.DetailAvatar.Overlaps(line.Rect) {
+			t.Fatalf("DetailAvatar %v overlaps LineName %v", layout.DetailAvatar, line.Rect)
+		}
+	}
+
+	for i := range layout.Slots {
+		r := layout.AvatarRect(i)
+		if !r.In(layout.ListViewport) {
+			t.Fatalf("slot %d AvatarRect %v escapes ListViewport %v", i, r, layout.ListViewport)
+		}
+		if !r.In(layout.Content) {
+			t.Fatalf("slot %d AvatarRect %v escapes Content %v", i, r, layout.Content)
+		}
+		if r.Overlaps(layout.CardPositionRect(i)) {
+			t.Fatalf("slot %d AvatarRect %v overlaps CardPositionRect %v", i, r, layout.CardPositionRect(i))
+		}
+		if r.Overlaps(layout.ManagementRect(i)) {
+			t.Fatalf("slot %d AvatarRect %v overlaps ManagementRect %v", i, r, layout.ManagementRect(i))
+		}
+		spec := layout.AvatarMatchSpecFor(i)
+		if spec == nil || !spec.IncludeSkins {
+			t.Fatalf("slot %d AvatarMatchSpecFor = %+v, want non-nil with IncludeSkins=true", i, spec)
+		}
+		if spec.Detail.CenterX <= float64(layout.DetailAvatar.Min.X) || spec.Detail.CenterX >= float64(layout.DetailAvatar.Max.X) ||
+			spec.Detail.CenterY <= float64(layout.DetailAvatar.Min.Y) || spec.Detail.CenterY >= float64(layout.DetailAvatar.Max.Y) {
+			t.Fatalf("slot %d detail disc center (%.1f,%.1f) outside DetailAvatar %v", i, spec.Detail.CenterX, spec.Detail.CenterY, layout.DetailAvatar)
+		}
+		if spec.List.CenterX <= float64(r.Min.X) || spec.List.CenterX >= float64(r.Max.X) ||
+			spec.List.CenterY <= float64(r.Min.Y) || spec.List.CenterY >= float64(r.Max.Y) {
+			t.Fatalf("slot %d list disc center (%.1f,%.1f) outside AvatarRect %v", i, spec.List.CenterX, spec.List.CenterY, r)
+		}
+	}
+	if layout.AvatarMatchSpecFor(-1) != nil || layout.AvatarMatchSpecFor(len(layout.Slots)) != nil {
+		t.Fatal("AvatarMatchSpecFor accepted out-of-range slot")
+	}
+
+	// Legacy warehouse layouts must stay on the legacy matcher path.
+	if got := MacCloudLayout().AvatarMatchSpecFor(0); got != nil {
+		t.Fatalf("MacCloudLayout().AvatarMatchSpecFor(0) = %+v, want nil", got)
+	}
+	if got := ReferenceLayout().AvatarMatchSpecFor(0); got != nil {
+		t.Fatalf("ReferenceLayout().AvatarMatchSpecFor(0) = %+v, want nil", got)
+	}
+}
+
+func TestAvatarState31x31ClampEquivalence(t *testing.T) {
+	m := NewPixelMatcher(StorageLayout(), StorageCalibration())
+	rect := image.Rect(0, 0, 46, 46)
+	c := rectCenter(rect)
+
+	unequipped := image.NewRGBA(rect)
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			unequipped.SetRGBA(x, y, color.RGBA{R: 16, G: 16, B: 18, A: 255})
+		}
+	}
+	// Paint bright yellow-green selection border strictly outside radius 15.
+	for y := 0; y < 8; y++ {
+		for x := 38; x < 46; x++ {
+			unequipped.SetRGBA(x, y, color.RGBA{R: 225, G: 250, B: 20, A: 255})
+		}
+	}
+	if got := m.avatarState(unequipped, rect); got != AvatarAbsent {
+		t.Fatalf("unequipped 46x46 with bright corners = %v, want AvatarAbsent", got)
+	}
+
+	// Build a portrait with a bright neutral annulus (r=9..15) and varied core (r<=8).
+	equipped := image.NewRGBA(rect)
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			dx, dy := x-c.X, y-c.Y
+			d2 := dx*dx + dy*dy
+			switch {
+			case d2 <= 64:
+				v := uint8(80 + ((x+y)%2)*140)
+				equipped.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 255})
+			case d2 >= 81 && d2 <= 225:
+				equipped.SetRGBA(x, y, color.RGBA{R: 190, G: 190, B: 190, A: 255})
+			default:
+				equipped.SetRGBA(x, y, color.RGBA{R: 16, G: 16, B: 18, A: 255})
+			}
+		}
+	}
+	if got := m.avatarState(equipped, rect); got != AvatarPresent {
+		t.Fatalf("equipped 46x46 = %v, want AvatarPresent", got)
+	}
+	// Mutating pixels strictly outside radius 15 must leave the verdict unchanged.
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			dx, dy := x-c.X, y-c.Y
+			if dx*dx+dy*dy > 225 {
+				equipped.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+				unequipped.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+			}
+		}
+	}
+	if got := m.avatarState(equipped, rect); got != AvatarPresent {
+		t.Fatalf("equipped 46x46 after outer mutation = %v, want AvatarPresent", got)
+	}
+	if got := m.avatarState(unequipped, rect); got != AvatarAbsent {
+		t.Fatalf("unequipped 46x46 after outer mutation = %v, want AvatarAbsent", got)
+	}
+
+	// Saturated portrait annulus (e.g. blue/orange hair that fails neutral(100,65))
+	// must be AvatarPresent on PageDriveStorage while still rejecting yellow-green
+	// selection pixels and leaving legacy PageWarehouse neutral-only.
+	saturated := image.NewRGBA(rect)
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			dx, dy := x-c.X, y-c.Y
+			d2 := dx*dx + dy*dy
+			switch {
+			case d2 <= 64:
+				v := uint8(80 + ((x+y)%2)*140)
+				saturated.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 255})
+			case d2 >= 81 && d2 <= 225:
+				saturated.SetRGBA(x, y, color.RGBA{R: 40, G: 110, B: 220, A: 255})
+			default:
+				saturated.SetRGBA(x, y, color.RGBA{R: 16, G: 16, B: 18, A: 255})
+			}
+		}
+	}
+	if got := m.avatarState(saturated, rect); got != AvatarPresent {
+		t.Fatalf("drive-storage saturated portrait = %v, want AvatarPresent", got)
+	}
+	legacy := NewPixelMatcher(MacCloudLayout(), MacCloudCalibration())
+	if got := legacy.avatarState(saturated, rect); got == AvatarPresent {
+		t.Fatalf("legacy warehouse accepted saturated non-neutral ring: %v", got)
+	}
+
+	// Pure yellow-green selection color in r=9..15 with dark core stays AvatarAbsent.
+	selRing := image.NewRGBA(rect)
+	for y := 0; y < 46; y++ {
+		for x := 0; x < 46; x++ {
+			dx, dy := x-c.X, y-c.Y
+			d2 := dx*dx + dy*dy
+			if d2 >= 81 && d2 <= 225 {
+				selRing.SetRGBA(x, y, color.RGBA{R: 220, G: 245, B: 30, A: 255})
+			} else {
+				selRing.SetRGBA(x, y, color.RGBA{R: 16, G: 16, B: 18, A: 255})
+			}
+		}
+	}
+	if got := m.avatarState(selRing, rect); got != AvatarAbsent {
+		t.Fatalf("drive-storage yellow-green selection ring = %v, want AvatarAbsent", got)
+	}
+}

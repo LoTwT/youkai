@@ -35,7 +35,7 @@
 
 套装和代理人都使用 fairy 数值 ID：套装如河豚电音 `31100`，代理人如耀嘉音 `1311`。公共 JSON 的 `data.setId` 和 `data.equipped.agentId` 是数值；`catalog.sets`、`catalog.agents` 的键是该 ID 的十进制字符串（JSON 对象键只能是字符串），值是可读显示名，例如 `"31100": "河豚电音"`、`"1311": "耀嘉音"`。读取端按数值 ID 关联，显示名称不承担身份。
 
-`catalog` 只导出文件实际引用的条目：`sets` 只含 `items[].data.setId` 出现过的套装，`agents` 只含 `data.equipped.agentId` 非空的代理人。不导出固定资料中的完整 30 套或 60 人表，也不因某个套装或代理人曾在其他会话出现而补录。目录只是文件自解释的名称投影，不能取代应用内置的固定校验资料。资料修订记录版本，已发布 ID 保持身份；新增套装或代理人属于资料更新，不必提升文件结构版本。
+`catalog` 只导出文件实际引用的条目：`sets` 只含 `items[].data.setId` 出现过的套装，`agents` 只含 `data.equipped.agentId` 非空的代理人。不导出应用内置固定资料中的完整套装表或代理人表，也不因某个套装或代理人曾在其他会话出现而补录。目录只是文件自解释的名称投影，不能取代应用内置的固定校验资料。资料修订记录版本，已发布 ID 保持身份；新增套装或代理人属于资料更新，不必提升文件结构版本。
 
 单件驱动盘没有可读的唯一游戏 ID，仍用 `session.id + items[].sequence` 标识一次观测；`catalog` 不是单件盘索引，不能用来跨会话合并物品。属性完全相同的两件盘各保留一条记录，禁止用属性哈希、数组位置或目录键充当物品身份。
 
@@ -91,7 +91,7 @@
 
 `managementState` 的三态互斥由图标决定：盘格右下角红色垃圾桶为 `discarded`，灰色锁为 `locked`，无图标为 `none`。列表盘格右下角角标是主要依据；顶部“拆解”左侧指示只确认锁定/未锁定维度，不能区分弃置与无标记，弃置/无标记仍由列表角标区分。列表与顶部在锁定维度冲突或任一不可读时记 `null`。锁定角标带有闪光动画，单帧可能漏检；多帧采样与颜色加形状分类仍是 PR 6a 的待验证项，不得把未验证结果写成 `none`。
 
-装备状态从详情页等级右侧头像判断并匹配代理人身份，列表格右上角头像确认；冲突或不可读时整个 `equipped` 记 `null`。当前代理人装备和他人装备都属于 `equipped`，当前装备置顶只影响遍历顺序，不构成额外的数据状态。`unequipped` 时 `agentId` 必须为 `null`；`equipped` 且 `agentId` 非空时，`agentId` 必须是 fairy 代理人数值 ID（例如耀嘉音 `1311`），并能在 `catalog.agents` 中解析；`agentId=null` 只产生 warning，不阻止导出。
+装备状态由详情与列表头像一致性判定并匹配代理人身份（各页面头像区域定义见 [T5](t5-zzz-inventory-traversal.md)）；冲突或不可读时整个 `equipped` 记 `null`。当前代理人装备和他人装备都属于 `equipped`，当前装备置顶只影响遍历顺序，不构成额外的数据状态。`unequipped` 时 `agentId` 必须为 `null`；`equipped` 且 `agentId` 非空时，`agentId` 必须是 fairy 代理人数值 ID（例如耀嘉音 `1311`），并能在 `catalog.agents` 中解析；`agentId=null` 只产生 warning，不阻止导出。
 
 未知、否定和空集合不能互换。`managementState=null` 不等于 `none`，`equipped=null` 不等于 `unequipped`，`substats=[]` 只陈述读到了空列表。识别不到装备者不等于未装备；捕获明确报出目录无法解析的代理人 ID 时，该条目保留为待校对。管理状态与装备分别保留，不能仅凭用户回忆的图标位置合并或补默认值。
 

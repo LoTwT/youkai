@@ -371,10 +371,11 @@ func StorageLayout() Layout {
 			// 110,115 in the 139×163 crop), inside the S badge's right
 			// neighbor. The 26×26 probe is centered on the lock.
 			Management: image.Rect(28, 21, 54, 47),
-			// The equipped-agent avatar is the pink circle at the card's
-			// top-right; the crop is evidence even though the presence
-			// classifier stays unknown for this entry (equipped is optional).
-			Avatar: image.Rect(38, -74, 64, -48),
+			// The equipped-agent avatar sits at the card's top-right: the
+			// colored portrait disc is 36–37 px (44–45 px including its dark
+			// border), centered around (+46, -48) relative to the slot center.
+			// All 36 cells fit inside ListViewport (col 9 right edge 1319 <= 1320).
+			Avatar: image.Rect(23, -71, 69, -25),
 		},
 		// The card badge search window is x 10–44, y 22–48 relative to the
 		// 139×163 card; the 26×18 masks sit at x 14–40, y 26–44. The extra
@@ -463,8 +464,27 @@ func StorageLayout() Layout {
 			{Role: LineSub3, Rect: image.Rect(1405, 678, 1835, 700)},
 			{Role: LineSub4, Rect: image.Rect(1405, 728, 1835, 750)},
 		},
-		QualityBadge:  image.Rect(1414, 405, 1448, 435),
-		DetailAvatar:  image.Rect(1450, 329, 1482, 361),
+		QualityBadge: image.Rect(1414, 405, 1448, 435),
+		// The detail equipped-agent avatar sits right of the independent
+		// slot badge: colored portrait disc (1462,321)-(1493,352) (31x31),
+		// dark border (1458,317)-(1497,356) (39x39), center (1477.5,336.5).
+		DetailAvatar: image.Rect(1456, 315, 1500, 359),
+		DetailAvatarDisc: &AvatarDiscGeometry{
+			CenterX:     1477.5,
+			CenterY:     336.5,
+			Diameter:    31.0,
+			CenterTolX:  2,
+			CenterTolY:  2,
+			DiameterTol: 2,
+		},
+		CellAvatarDisc: &AvatarDiscGeometry{
+			CenterX:     46.0,
+			CenterY:     -48.0,
+			Diameter:    36.5,
+			CenterTolX:  3,
+			CenterTolY:  4,
+			DiameterTol: 2,
+		},
 		TopManagement: image.Rect(1509, 820, 1537, 855),
 		Substat4Probe: image.Rect(1731, 729, 1831, 750),
 		// The detail's independent badge is only 16 px tall; its search

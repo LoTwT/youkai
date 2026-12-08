@@ -241,8 +241,8 @@ func TestCatalog(t *testing.T) {
 	if len(sets) != 32 {
 		t.Fatalf("catalog has %d sets, want 32", len(sets))
 	}
-	if len(agents) != 60 {
-		t.Fatalf("catalog has %d agents, want 60", len(agents))
+	if len(agents) != 65 {
+		t.Fatalf("catalog has %d agents, want 65", len(agents))
 	}
 	seenSets := map[int]bool{}
 	seenSetKeys := map[string]bool{}
@@ -317,6 +317,25 @@ func TestCatalog(t *testing.T) {
 	}
 	if a, _ := LookupAgentByID(1311); a.Name != "耀嘉音" {
 		t.Fatalf("agent 1311 = %+v", a)
+	}
+	for _, want := range []struct {
+		id     int
+		key    string
+		name   string
+		avatar string
+	}{
+		{1381, "soldier0Anby", "零号·安比", "IconRoleCircle40"},
+		{1531, "starlightBilly", "星徽·比利", "IconRoleCircle62"},
+		{1551, "pyrois", "佩洛伊斯", "IconRoleCircle63"},
+		{1601, "sunbringer", "挽昼", "IconRoleCircle1601"},
+		{1631, "severian", "赛维里安", "IconRoleCircle1631"},
+		{1641, "phoenix", "菲欧妮", "IconRoleCircle1641"},
+		{1651, "kafka", "卡芙卡", "IconRoleCircle1651"},
+		{1661, "robin", "知更鸟", "IconRoleCircle1661"},
+	} {
+		if a, ok := LookupAgentByID(want.id); !ok || a.Key != want.key || a.Name != want.name || a.Avatar != want.avatar {
+			t.Fatalf("agent %d = %+v (ok=%v), want %+v", want.id, a, ok, want)
+		}
 	}
 	if _, ok := LookupSetByName("不存在的套装"); ok {
 		t.Fatal("unknown set name resolved")
@@ -870,5 +889,51 @@ func TestParseDetailLevelZeroThreeSubstats(t *testing.T) {
 	}
 	if rec.MainStat != (Stat{AttrAnomalyMastery, "7.5", UnitPercent}) {
 		t.Fatalf("main stat = %+v", rec.MainStat)
+	}
+}
+
+func TestAgentSkinAvatarsCatalog(t *testing.T) {
+	seen := make(map[string]int)
+	agentsWithSkins := 0
+	totalSkins := 0
+	for _, agent := range Agents() {
+		skins := AgentSkinAvatars(agent.ID)
+		if len(skins) == 0 {
+			continue
+		}
+		agentsWithSkins++
+		totalSkins += len(skins)
+		for _, s := range skins {
+			if s == "" || s == agent.Avatar {
+				t.Fatalf("agent %d invalid skin avatar %q", agent.ID, s)
+			}
+			if prev, dup := seen[s]; dup {
+				t.Fatalf("skin %q listed for both %d and %d", s, prev, agent.ID)
+			}
+			seen[s] = agent.ID
+		}
+	}
+	if agentsWithSkins != 21 || totalSkins != 27 {
+		t.Fatalf("skin catalog = %d skins across %d agents, want 27 across 21", totalSkins, agentsWithSkins)
+	}
+	for id := range agentSkinAvatars {
+		if _, ok := LookupAgentByID(id); !ok {
+			t.Fatalf("agentSkinAvatars references unknown agent id %d", id)
+		}
+	}
+	// Upstream-absent skins (1601_01 Sunbringer, 1661_01 Robin) stay omitted.
+	for _, omitted := range []int{1601, 1661} {
+		if got := AgentSkinAvatars(omitted); got != nil {
+			t.Fatalf("AgentSkinAvatars(%d) = %v, want nil", omitted, got)
+		}
+	}
+	// Returned slice must be a defensive copy.
+	copySkins := AgentSkinAvatars(1581)
+	if len(copySkins) != 3 {
+		t.Fatalf("AgentSkinAvatars(1581) = %v, want 3 skins", copySkins)
+	}
+	copySkins[0] = "mutated"
+	if got := AgentSkinAvatars(1581); got[0] == "mutated" {
+		t.Fatal("AgentSkinAvatars returned aliased backing slice")
 	}
 }

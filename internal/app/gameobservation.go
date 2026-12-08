@@ -83,8 +83,45 @@ func matchEquippedAgent(obs collect.Observation, context []LineCrop) (int, strin
 	if !ok {
 		return 0, "agent avatar match unavailable: the capture has no list avatar crop"
 	}
+	if obs.AvatarMatch != nil {
+		detailRegion, ok := contextRegion(obs.Context, collect.LineDetailAvatar)
+		if !ok {
+			return 0, "agent avatar match unavailable: the capture has no detail avatar region"
+		}
+		listRegion, ok := contextRegion(obs.Context, collect.LineListAvatar)
+		if !ok {
+			return 0, "agent avatar match unavailable: the capture has no list avatar region"
+		}
+		opts := agentavatars.MatchOptions{
+			Detail:       toCropGeometry(obs.AvatarMatch.Detail, detailRegion.Rect),
+			List:         toCropGeometry(obs.AvatarMatch.List, listRegion.Rect),
+			IncludeSkins: obs.AvatarMatch.IncludeSkins,
+		}
+		res := agentavatars.MatchWithOptions(detail.Image, list.Image, opts)
+		return res.AgentID, res.Evidence
+	}
 	res := agentavatars.Match(detail.Image, list.Image)
 	return res.AgentID, res.Evidence
+}
+
+func contextRegion(regions []collect.LineRegion, role string) (collect.LineRegion, bool) {
+	for _, r := range regions {
+		if r.Role == role && !r.Rect.Empty() {
+			return r, true
+		}
+	}
+	return collect.LineRegion{}, false
+}
+
+func toCropGeometry(g collect.AvatarDiscGeometry, cropRect image.Rectangle) agentavatars.CropGeometry {
+	return agentavatars.CropGeometry{
+		CenterX:     g.CenterX - float64(cropRect.Min.X),
+		CenterY:     g.CenterY - float64(cropRect.Min.Y),
+		Diameter:    g.Diameter,
+		CenterTolX:  g.CenterTolX,
+		CenterTolY:  g.CenterTolY,
+		DiameterTol: g.DiameterTol,
+	}
 }
 
 // contextCrop finds one non-recognition context crop by role.
