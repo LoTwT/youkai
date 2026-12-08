@@ -609,6 +609,7 @@ func WindowsStorageProfileFor(client image.Point) (WindowsStorageProfile, error)
 	layout.Name = "winlocal-storage-" + tier.Name
 	if tier.Name == "2560x1440" {
 		layout.PageTitleStencil = &storagePageTitle2560x1440
+		layout.DetailPositions = storageDetailPositions2560x1440
 		if layout.panelRange != nil {
 			pr := *layout.panelRange
 			pr.sLabelSet = &storagePanelSLabelSet2560x1440

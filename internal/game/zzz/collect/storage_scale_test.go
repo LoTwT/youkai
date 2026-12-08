@@ -85,6 +85,30 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 		if profile.Layout.CardPositions[0].minScore != tc.slot1Min {
 			t.Fatalf("profile(%s).Layout.CardPositions[0].minScore = %v, want %v", tc.name, profile.Layout.CardPositions[0].minScore, tc.slot1Min)
 		}
+		if err := profile.Layout.Validate(); err != nil {
+			t.Fatalf("profile(%s).Layout.Validate: %v", tc.name, err)
+		}
+		if tc.name == "2560x1440" {
+			// Verify all six 2K detail masks are 22x16 and mutually separated by >= minMargin.
+			win := image.Rect(0, 0, 28, 20)
+			m := &PixelMatcher{}
+			for sIdx, set := range profile.Layout.DetailPositions {
+				if len(set.masks) != 1 || set.masks[0].size() != image.Pt(22, 16) {
+					t.Fatalf("2K detail slot %d mask size = %v, want 22x16", sIdx+1, set.masks[0].size())
+				}
+				img := image.NewRGBA(win)
+				for y, row := range set.masks[0].rows {
+					for x := range len(row) {
+						if row[x] == '#' {
+							img.SetRGBA(3+x, 2+y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+						}
+					}
+				}
+				if got := m.positionVerdictDetail(img, win, profile.Layout.DetailPositions); got != (PositionVerdict{Position: sIdx + 1}) {
+					t.Fatalf("2K detail slot %d self-check = %+v, want slot %d", sIdx+1, got, sIdx+1)
+				}
+			}
+		}
 		if profile.Layout.Image != image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight) {
 			t.Fatalf("profile(%s).Layout.Image = %v, want 1920x1080", tc.name, profile.Layout.Image)
 		}
