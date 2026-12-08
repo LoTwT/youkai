@@ -444,7 +444,19 @@ func (m *PixelMatcher) positionVerdict(img *image.RGBA, window image.Rectangle, 
 			if placements, ok := best23Placements(); ok {
 				if dec, hasInk := cardGlyph23Decision(img, window, placements); hasInk {
 					if (dec == 2 || dec == 3) && available[dec-1] && scores[dec-1] >= templates[dec-1].minScore {
-						return PositionVerdict{Position: dec}
+						clearOfOthers := true
+						for i, score := range scores {
+							if !available[i] || i+1 == 2 || i+1 == 3 {
+								continue
+							}
+							if scores[dec-1]-score < templates[dec-1].minMargin {
+								clearOfOthers = false
+								break
+							}
+						}
+						if clearOfOthers {
+							return PositionVerdict{Position: dec}
+						}
 					}
 					return PositionVerdict{Conflict: true}
 				}
@@ -543,20 +555,24 @@ func cardGlyph23Decision(img *image.RGBA, window image.Rectangle, placements []g
 		return 0, false
 	}
 	agreed := 0
+	allAgreed := true
 	for _, p := range placements {
 		inkMinX, inkMinY, inkMaxX, _, ok := maskInkBounds(p.mask)
 		if !ok || inkMaxX-inkMinX+1 < 10 {
-			return 0, false
+			allAgreed = false
+			continue
 		}
 		left := image.Rect(p.at.X+inkMinX, p.at.Y+inkMinY+10, p.at.X+inkMinX+5, p.at.Y+inkMinY+13)
 		right := image.Rect(p.at.X+inkMaxX-4, p.at.Y+inkMinY+10, p.at.X+inkMaxX+1, p.at.Y+inkMinY+13)
 		if !left.In(window) || !right.In(window) {
-			return 0, false
+			allAgreed = false
+			continue
 		}
 		meanL := meanGrayRect(img, left)
 		meanR := meanGrayRect(img, right)
 		if meanL < cardGlyph23MinLowerPeak && meanR < cardGlyph23MinLowerPeak {
-			return 0, false
+			allAgreed = false
+			continue
 		}
 		hasInk = true
 		dec := 0
@@ -566,11 +582,18 @@ func cardGlyph23Decision(img *image.RGBA, window image.Rectangle, placements []g
 			dec = 3
 		}
 		if dec == 0 || (agreed != 0 && agreed != dec) {
-			return 0, true
+			allAgreed = false
+			continue
 		}
 		agreed = dec
 	}
-	return agreed, hasInk
+	if !hasInk {
+		return 0, false
+	}
+	if !allAgreed || agreed == 0 {
+		return 0, true
+	}
+	return agreed, true
 }
 
 func meanGrayRect(img *image.RGBA, r image.Rectangle) float64 {

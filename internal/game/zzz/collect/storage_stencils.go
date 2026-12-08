@@ -1,9 +1,9 @@
 package collect
 
 // Drive-storage slot and header glyphs measured from the 2026-11-22
-// private handoff. The masks carry no source pixels; they are binary
-// shapes for the fixed UI badges. Do not scale them: the storage profile
-// only opens the native 1920×1080 tier.
+// private handoff (plus 2560×1440 canonical-1080p variants added after the
+// 2026-12-09 field acceptance). The masks carry no source pixels; they are
+// binary shapes for the fixed UI badges on the canonical 1920×1080 canvas.
 //
 // The card badge and the detail pane's independent badge use the same
 // icon set. Slot 5's icon is the S-shaped glyph (the title suffix still

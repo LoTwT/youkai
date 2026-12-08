@@ -73,7 +73,7 @@ func (p *cardBadgePixels) best(set glyphSet, offsets *[]image.Point) (float64, b
 	best := -1.0
 	for _, mask := range set.masks {
 		size := mask.size()
-		if size.X > p.window.Dx() || size.Y > p.window.Dy() {
+		if size.X == 0 || size.Y == 0 || size.X > p.window.Dx() || size.Y > p.window.Dy() {
 			continue
 		}
 		packed := packBadgeMask(mask)
@@ -104,7 +104,7 @@ func (p *cardBadgePixels) bestPlacements(set glyphSet) ([]glyphPlacement, bool) 
 	var out []glyphPlacement
 	for _, mask := range set.masks {
 		size := mask.size()
-		if size.X > p.window.Dx() || size.Y > p.window.Dy() {
+		if size.X == 0 || size.Y == 0 || size.X > p.window.Dx() || size.Y > p.window.Dy() {
 			continue
 		}
 		packed := packBadgeMask(mask)

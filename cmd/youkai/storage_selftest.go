@@ -48,7 +48,15 @@ func verifyWindowsStorageSelfTest(getenv func(string) string) (string, error) {
 	if !ok || game.TraversalForClient == nil || game.DisplayPolicy == nil {
 		return "", errors.New("the Windows drive storage entry is unavailable")
 	}
-	for _, tier := range collect.OpenStorageClientTiers() {
+	policy, err := game.DisplayPolicy()
+	if err != nil {
+		return "", err
+	}
+	openTiers := collect.OpenStorageClientTiers()
+	if len(policy.OpenTiers) != len(openTiers) {
+		return "", errors.New("the Windows drive storage display policy disagrees with the opened tiers")
+	}
+	for _, tier := range openTiers {
 		th, err := game.TraversalForClient(tier.Client)
 		if err != nil {
 			return "", err

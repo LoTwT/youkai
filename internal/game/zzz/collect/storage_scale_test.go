@@ -401,18 +401,17 @@ func TestCanonicalSessionViewCapabilitiesAndErrors(t *testing.T) {
 		t.Fatal("both wrapper missing SparseRegionFramer")
 	}
 
-	// Wrong-size full frame is passed through unscaled, never stretched.
+	// Wrong-size full frame is rejected directly with CodeFrameConfigMismatch
+	// instead of stretching or leaking non-canonical pixels.
 	wrongSize := image.Pt(1600, 900)
 	base.frame = platform.Frame{
 		Image:   image.NewRGBA(image.Rectangle{Max: wrongSize}),
 		Content: image.Rectangle{Max: wrongSize},
 	}
-	got, err := vBoth.Frame(context.Background(), platform.FrameRequest{})
-	if err != nil {
-		t.Fatalf("Frame wrong size: %v", err)
-	}
-	if got.Image.Bounds().Size() != wrongSize || got.Content != (image.Rectangle{Max: wrongSize}) {
-		t.Fatalf("wrong-size frame was mutated: bounds=%v content=%v", got.Image.Bounds(), got.Content)
+	if _, err := vBoth.Frame(context.Background(), platform.FrameRequest{}); err == nil {
+		t.Fatal("Frame wrong size succeeded")
+	} else if f, ok := err.(*platform.Fault); !ok || f.Code != platform.CodeFrameConfigMismatch || f.Params["expectedImage"] != "2560x1440" || f.Params["image"] != "1600x900" {
+		t.Fatalf("Frame wrong size err = %v, want CodeFrameConfigMismatch for 1600x900 vs 2560x1440", err)
 	}
 
 	// Out-of-bounds regional capture returns CodeGeometryInvalid.
@@ -481,29 +480,60 @@ func TestCanonicalPrecheckMismatchReportsNativeExpected(t *testing.T) {
 		t.Fatalf("WindowsStorageProfileFor(2560x1440): %v", err)
 	}
 	inv := profile.Inventory(false)
-	wrong := image.Pt(1600, 900)
-	sess := &fakeCanonicalBaseSession{
-		obs: platform.Observation{Ready: true, Geometry: 3},
-		frame: platform.Frame{
-			ID:       1,
-			Geometry: 3,
-			Image:    image.NewRGBA(image.Rectangle{Max: wrong}),
-			Content:  image.Rectangle{Max: wrong},
+
+	cases := []struct {
+		name      string
+		img       *image.RGBA
+		content   image.Rectangle
+		wantImage string
+	}{
+		{
+			name:      "1600x900",
+			img:       image.NewRGBA(image.Rect(0, 0, 1600, 900)),
+			content:   image.Rect(0, 0, 1600, 900),
+			wantImage: "1600x900",
+		},
+		{
+			// Must not pass through un-resampled and satisfy canonical 1920x1080 MatchesFrame.
+			name:      "1920x1080",
+			img:       image.NewRGBA(image.Rect(0, 0, 1920, 1080)),
+			content:   image.Rect(0, 0, 1920, 1080),
+			wantImage: "1920x1080",
+		},
+		{
+			name:      "nil image",
+			img:       nil,
+			content:   image.Rect(0, 0, 2560, 1440),
+			wantImage: "0x0",
 		},
 	}
-	err = inv.Precheck(context.Background(), sess)
-	if err == nil {
-		t.Fatal("Precheck unexpectedly accepted 1600x900 for 2560x1440 profile")
-	}
-	f, ok := err.(*scan.FaultError)
-	if !ok || f.Code != platform.CodeFrameConfigMismatch {
-		t.Fatalf("Precheck err = %v, want CodeFrameConfigMismatch", err)
-	}
-	if f.Params["expectedImage"] != "2560x1440" || f.Params["image"] != "1600x900" {
-		t.Fatalf("Precheck params = %+v, want expectedImage=2560x1440 image=1600x900", f.Params)
-	}
-	if !strings.Contains(f.Params["allowed"], "2560x1440") || !strings.Contains(f.Params["allowed"], "1920x1080") || strings.Contains(f.Params["allowed"], "1280x720") {
-		t.Fatalf("Precheck allowed = %q, want 2560x1440 and 1920x1080 only", f.Params["allowed"])
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &fakeCanonicalBaseSession{
+				obs: platform.Observation{Ready: true, Geometry: 3},
+				frame: platform.Frame{
+					ID:       1,
+					Geometry: 3,
+					Image:    tc.img,
+					Content:  tc.content,
+				},
+			}
+			err := inv.Precheck(context.Background(), sess)
+			if err == nil {
+				t.Fatalf("Precheck unexpectedly accepted %s for 2560x1440 profile", tc.name)
+			}
+			f, ok := err.(*scan.FaultError)
+			if !ok || f.Code != platform.CodeFrameConfigMismatch {
+				t.Fatalf("Precheck err = %v, want CodeFrameConfigMismatch", err)
+			}
+			if f.Params["expectedImage"] != "2560x1440" || f.Params["image"] != tc.wantImage {
+				t.Fatalf("Precheck params = %+v, want expectedImage=2560x1440 image=%s", f.Params, tc.wantImage)
+			}
+			if !strings.Contains(f.Params["allowed"], "2560x1440") || !strings.Contains(f.Params["allowed"], "1920x1080") || strings.Contains(f.Params["allowed"], "1280x720") {
+				t.Fatalf("Precheck allowed = %q, want 2560x1440 and 1920x1080 only", f.Params["allowed"])
+			}
+		})
 	}
 }
 
@@ -587,6 +617,48 @@ func TestCardGlyph23LowerAsymmetryDisambiguationAndVeto(t *testing.T) {
 		// Synthetic binary mask with black lower half -> unchanged passthrough to slot 2.
 		if got := m.positionVerdict(makeClear2A(0, 0), window, layout.CardPositions); got != (PositionVerdict{Position: 2}) {
 			t.Fatalf("fast=%v synthetic black lower half = %+v, want slot 2", fast, got)
+		}
+	}
+
+	// Equal-F1 placements where one sees real lower-half ink and another is out
+	// of bounds or lacks lower-half ink must return (0, true) so callers emit
+	// Conflict instead of falling through as hasInk=false.
+	imgRight := makeR2C1Like(25, 155)
+	goodPlacement := glyphPlacement{at: image.Pt(8, 4), mask: storageCardPosition3A}
+	oobPlacement := glyphPlacement{at: image.Pt(8, 20), mask: storageCardPosition3A}
+	for _, pair := range [][]glyphPlacement{
+		{goodPlacement, oobPlacement},
+		{oobPlacement, goodPlacement},
+	} {
+		pos, hasInk := cardGlyph23Decision(imgRight, window, pair)
+		if pos != 0 || !hasInk {
+			t.Fatalf("mixed placements %+v = (%d, %v), want (0, true)", pair, pos, hasInk)
+		}
+	}
+
+	// Promoting secondPosition (slot 3) must still verify minMargin against a
+	// third class: construct a third template right behind slot 3 so best=slot2
+	// clears the third class, but second=slot3 does not.
+	var custom [6]glyphSet
+	for i := range custom {
+		custom[i] = layout.CardPositions[i]
+	}
+	// Make slot 4 a slightly trimmed copy of slot 3A so its score sits within
+	// slot 3's 0.04 minMargin when R2C1-like input is evaluated.
+	trimmed3A := make([]string, len(storageCardPosition3A.rows))
+	copy(trimmed3A, storageCardPosition3A.rows)
+	trimmed3A[0] = ".........................."
+	trimmed3A[1] = strings.Replace(trimmed3A[1], "#", ".", 2)
+	custom[3] = glyphSet{
+		minBrightness: 180,
+		minScore:      0.88,
+		minMargin:     0.04,
+		masks:         []glyphMask{{rows: trimmed3A}},
+	}
+	for _, fast := range []bool{false, true} {
+		m := &PixelMatcher{fastCardBadges: fast}
+		if got := m.positionVerdict(imgRight, window, custom); !got.Conflict {
+			t.Fatalf("fast=%v close third class should block promoting slot 3, got %+v", fast, got)
 		}
 	}
 }

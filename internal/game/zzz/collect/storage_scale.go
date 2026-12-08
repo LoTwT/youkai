@@ -448,7 +448,7 @@ func clampUint8(v int32) uint8 {
 // strictly: the returned view implements an optional interface if and only if
 // sess does.
 func wrapCanonicalSession(sess platform.Session, native, canonical image.Point) SessionView {
-	if sess == nil || native == (image.Point{}) || native == canonical {
+	if sess == nil || native.X <= 0 || native.Y <= 0 || canonical.X <= 0 || canonical.Y <= 0 || native == canonical {
 		return sess
 	}
 	base := &canonicalSessionView{
@@ -571,10 +571,28 @@ func (v *canonicalSessionView) Frame(ctx context.Context, req platform.FrameRequ
 		return f, err
 	}
 	wantNative := image.Rectangle{Max: v.native}
-	// Do not stretch an unexpected resolution or cropped frame; return it
-	// unchanged so Precheck reports the exact native configuration mismatch.
+	// Never pass an unexpected resolution, nil, or cropped frame through
+	// un-resampled: during Precheck a 1920x1080 frame would otherwise match the
+	// canonical layout on a 2560x1440 profile, and during Collect it would leak
+	// non-canonical pixels into the matcher.
 	if f.Image == nil || f.Image.Bounds() != wantNative || f.Content != wantNative || f.Coverage != nil {
-		return f, nil
+		var imgSize image.Point
+		if f.Image != nil {
+			imgSize = f.Image.Bounds().Size()
+		}
+		return platform.Frame{}, platform.NewFaultWithParams(
+			platform.CodeFrameConfigMismatch,
+			fmt.Sprintf("collect: canonical session: frame (image %v, content %v) does not match native %s",
+				boundsOrNil(f.Image), f.Content, pointString(v.native)),
+			map[string]string{
+				"client":          "windowsLocal",
+				"allowed":         openStorageTierNames(),
+				"image":           pointString(imgSize),
+				"content":         rectString(f.Content),
+				"expectedImage":   pointString(v.native),
+				"expectedContent": rectString(wantNative),
+			},
+		)
 	}
 	v.rememberNative(f)
 	canonicalRect := image.Rectangle{Max: v.canonical}

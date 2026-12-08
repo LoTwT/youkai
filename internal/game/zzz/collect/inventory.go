@@ -461,7 +461,11 @@ func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error
 			"collect: precheck: frame %d arrived under geometry %d while the observation bound %d",
 			frame.ID, frame.Geometry, geo))
 	}
-	if !inv.Layout.MatchesFrame(frame.Image.Bounds().Size(), frame.Content) {
+	var imgSize image.Point
+	if frame.Image != nil {
+		imgSize = frame.Image.Bounds().Size()
+	}
+	if frame.Image == nil || !inv.Layout.MatchesFrame(imgSize, frame.Content) {
 		client := "windowsLocal"
 		expectedImage := inv.Layout.Image
 		expectedContent := inv.Layout.Content
@@ -471,7 +475,7 @@ func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error
 		}
 		params := map[string]string{
 			"client":          client,
-			"image":           pointString(frame.Image.Bounds().Size()),
+			"image":           pointString(imgSize),
 			"content":         rectString(frame.Content),
 			"expectedImage":   pointString(expectedImage),
 			"expectedContent": rectString(expectedContent),
@@ -5993,6 +5997,9 @@ func (run *inventoryRun) geometryChanged(f platform.Frame) error {
 func wrapObservationErr(err error) error {
 	var f *platform.Fault
 	if errors.As(err, &f) {
+		if len(f.Params) > 0 {
+			return scan.NewFaultWithParams(f.Code, faultCause(f), f.Params)
+		}
 		return scan.NewFault(f.Code, faultCause(f))
 	}
 	return scan.NewFault(platform.CodeObservationFailed, err)
