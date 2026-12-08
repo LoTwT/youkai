@@ -89,6 +89,9 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 			t.Fatalf("profile(%s).Layout.Validate: %v", tc.name, err)
 		}
 		if tc.name == "2560x1440" {
+			if profile.Layout.Cell.Border != image.Rect(-66, -35, -58, 35) {
+				t.Fatalf("2K Cell.Border = %v, want (-66,-35)-(-58,35)", profile.Layout.Cell.Border)
+			}
 			// Verify all six 2K detail masks are 22x16 and mutually separated by >= minMargin.
 			win := image.Rect(0, 0, 28, 20)
 			m := &PixelMatcher{}
