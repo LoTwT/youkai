@@ -946,3 +946,29 @@ var storageDetailPositions2560x1440 = [6]glyphSet{
 	{minBrightness: 180, minScore: 0.90, minMargin: 0.06, masks: []glyphMask{storageDetailPosition5Mask2560x1440}},
 	{minBrightness: 180, minScore: 0.90, minMargin: 0.06, masks: []glyphMask{storageDetailPosition6Mask2560x1440}},
 }
+
+// storageCardPosition5C2560x1440 is the calibrated 26×18 Row-4 slot-5 card
+// badge mask for 2560×1440 area-box downscaling. On 2K Row-4 vertical phase,
+// 5A/5B dipped to 0.8768–0.8776 (< 0.88) while keeping >= 0.063 margin over
+// slot 6; appending this 2K variant restores 0.95–1.00 F1 without changing
+// 1080p masks or thresholds.
+var storageCardPosition5C2560x1440 = glyphMask{rows: []string{
+	"..........................",
+	"..............#..####.....",
+	".......###..#########.....",
+	"......###############.....",
+	".....#####........##......",
+	".....####.................",
+	".....####.................",
+	".....#####................",
+	".....##############.......",
+	"......##############......",
+	".......##############.....",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+	"..........................",
+}}

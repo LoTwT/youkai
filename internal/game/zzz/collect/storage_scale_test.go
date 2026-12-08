@@ -92,6 +92,9 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 			if profile.Layout.Cell.Border != image.Rect(-66, -35, -58, 35) {
 				t.Fatalf("2K Cell.Border = %v, want (-66,-35)-(-58,35)", profile.Layout.Cell.Border)
 			}
+			if got, want := len(profile.Layout.CardPositions[4].masks), len(storageCardPosition5.masks)+1; got != want {
+				t.Fatalf("2K slot-5 mask count = %d, want %d", got, want)
+			}
 			// Verify all six 2K detail masks are 22x16 and mutually separated by >= minMargin.
 			win := image.Rect(0, 0, 28, 20)
 			m := &PixelMatcher{}

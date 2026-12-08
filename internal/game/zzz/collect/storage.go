@@ -627,6 +627,7 @@ func WindowsStorageProfileFor(client image.Point) (WindowsStorageProfile, error)
 		// 0.2462). Require a stricter 0.15 margin alongside the 0.85 floor.
 		layout.CardPositions[0].minScore = 0.85
 		layout.CardPositions[0].minMargin = 0.15
+		layout.CardPositions[4].masks = append(append([]glyphMask(nil), layout.CardPositions[4].masks...), storageCardPosition5C2560x1440)
 	}
 	return WindowsStorageProfile{
 		Name:         "windowsStorage-" + tier.Name,
