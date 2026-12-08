@@ -309,6 +309,13 @@ type Observation struct {
 	// metadata for the application projection and is excluded from the
 	// persisted capture JSON.
 	AvatarMatch *AvatarMatchSpec `json:"-"`
+	// LineImage, LineContent and LineRegions optionally supply higher-resolution
+	// native pixels for OCR line crops when the traversal ran through a
+	// downscaling canonical session adapter (e.g. 2560×1440 → 1920×1080).
+	// Runtime-only and excluded from the persisted capture JSON.
+	LineImage   *image.RGBA     `json:"-"`
+	LineContent image.Rectangle `json:"-"`
+	LineRegions []LineRegion    `json:"-"`
 	// Lines are the detail pane's line regions actually present on this
 	// disc, in reading order: name, level, main, sub1..sub3 and, only for
 	// a four-substat disc, sub4.
@@ -2217,6 +2224,7 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		focusedInput := run.inv.focusedStorageDetail && attempt == 0 && seed != nil && run.pacedStorageDetailEnabled(seed.frame) &&
 			run.focusedStorageAnchor(storagePixelMatcher(run.inv.matcher()), seed.frame, i) != nil
 		var pre awaitOutcome
+		waitingForBadges := false
 		if run.canReuseAdmittedPreClick(seed, i, attempt, focusedInput, preStart) {
 			pre = *seed
 			pre.class = awaitStable
@@ -2227,7 +2235,6 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 			}
 			checkStorageBadges := run.inv.fullScope() && run.storageDetailRecoveryEnabled() && run.ledger != nil &&
 				run.rangeProof.Verified && run.filterActive
-			waitingForBadges := false
 			pre = run.awaitCheckedFramesWithReader(ctx, func(f platform.Frame, m PageMatch) (bool, error) {
 				if !run.positionListVerdict(m) {
 					return false, nil
@@ -2274,8 +2281,8 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 					len(run.inv.Layout.Slots), pre.match.Evidence))
 			}
 			return scan.NewFault(CodeNavigationMismatch, fmt.Errorf(
-				"collect: the list never showed %s occupied and stable within the budget (last verdict %s)",
-				target, pre.match.Page))
+				"collect: the list never showed %s occupied and stable within the budget (last verdict %s, frame %d, waitingBadges=%t: %s)",
+				target, pre.match.Page, pre.frame.ID, waitingForBadges, pre.match.Evidence))
 		}
 		// A click can make the client scroll the selected item into view
 		// after the detail settled. No input since the last admitted item
@@ -3164,6 +3171,13 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 		Association:        assoc,
 		PreClickFrameID:    preID,
 		Evidence:           run.admissionEvidence(target, pre, out, attempt, assoc, ref),
+	}
+	if provider, ok := run.view.(nativeLineProvider); ok {
+		if img, content, lines, ok := provider.nativeLinesFor(out.frame.ID, obs.Lines); ok {
+			obs.LineImage = img
+			obs.LineContent = content
+			obs.LineRegions = lines
+		}
 	}
 	if ref != nil {
 		obs.Reference = &ReferenceEvidence{

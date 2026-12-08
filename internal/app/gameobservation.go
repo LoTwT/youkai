@@ -31,11 +31,15 @@ func ProjectDiscObservation(obs collect.Observation) (any, error) {
 	if obs.Image == nil {
 		return nil, fmt.Errorf("app: project disc observation: the capture has no frame image")
 	}
-	lines, err := projectRegions(obs, obs.Lines, "line")
+	lineImage, lineContent, lineRegions := obs.Image, obs.Content, obs.Lines
+	if obs.LineImage != nil && len(obs.LineRegions) == len(obs.Lines) {
+		lineImage, lineContent, lineRegions = obs.LineImage, obs.LineContent, obs.LineRegions
+	}
+	lines, err := projectRegionsFrom(lineImage, lineContent, obs.FrameID, obs.FadeGain, lineRegions, "line")
 	if err != nil {
 		return nil, err
 	}
-	context, err := projectRegions(obs, obs.Context, "context")
+	context, err := projectRegionsFrom(obs.Image, obs.Content, obs.FrameID, obs.FadeGain, obs.Context, "context")
 	if err != nil {
 		return nil, err
 	}
@@ -134,10 +138,10 @@ func contextCrop(crops []LineCrop, role string) (LineCrop, bool) {
 	return LineCrop{}, false
 }
 
-// projectRegions copies each region out of the captured frame. The source
+// projectRegionsFrom copies each region out of the captured frame. The source
 // description preserves the frame identity and the region in frame pixels,
 // so every evidence file is traceable to the capture it came from.
-func projectRegions(obs collect.Observation, regions []collect.LineRegion, kind string) ([]LineCrop, error) {
+func projectRegionsFrom(img *image.RGBA, content image.Rectangle, frameID uint64, fadeGain float64, regions []collect.LineRegion, kind string) ([]LineCrop, error) {
 	crops := make([]LineCrop, 0, len(regions))
 	for _, region := range regions {
 		if region.Role == "" {
@@ -147,22 +151,22 @@ func projectRegions(obs collect.Observation, regions []collect.LineRegion, kind 
 		if r.Empty() {
 			return nil, fmt.Errorf("app: project disc observation: %s %q has an empty region", kind, region.Role)
 		}
-		if !r.In(obs.Content) {
+		if !r.In(content) {
 			return nil, fmt.Errorf("app: project disc observation: %s %q region %v is outside the content region %v",
-				kind, region.Role, r, obs.Content)
+				kind, region.Role, r, content)
 		}
-		if !r.In(obs.Image.Bounds()) {
+		if !r.In(img.Bounds()) {
 			return nil, fmt.Errorf("app: project disc observation: %s %q region %v is outside the capture bounds %v",
-				kind, region.Role, r, obs.Image.Bounds())
+				kind, region.Role, r, img.Bounds())
 		}
 		crop := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-		draw.Draw(crop, crop.Bounds(), obs.Image, r.Min, draw.Src)
-		if kind == "line" && obs.FadeGain > 1.0 {
-			applyFadeGain(crop, obs.FadeGain)
+		draw.Draw(crop, crop.Bounds(), img, r.Min, draw.Src)
+		if kind == "line" && fadeGain > 1.0 {
+			applyFadeGain(crop, fadeGain)
 		}
 		crops = append(crops, LineCrop{
 			Role:   region.Role,
-			Source: fmt.Sprintf("frame %d rect %d,%d,%d,%d", obs.FrameID, r.Min.X, r.Min.Y, r.Max.X, r.Max.Y),
+			Source: fmt.Sprintf("frame %d rect %d,%d,%d,%d", frameID, r.Min.X, r.Min.Y, r.Max.X, r.Max.Y),
 			Image:  crop,
 		})
 	}

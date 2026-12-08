@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/LoTwT/youkai/internal/platform"
@@ -470,11 +471,82 @@ func wrapCanonicalSession(sess platform.Session, native, canonical image.Point) 
 	}
 }
 
+const nativeSnapshotCapacity = 4
+
+type nativeLineProvider interface {
+	nativeLinesFor(frameID uint64, canonical []LineRegion) (*image.RGBA, image.Rectangle, []LineRegion, bool)
+}
+
 type canonicalSessionView struct {
 	inner     SessionView
 	native    image.Point
 	canonical image.Point
 	resampler *canonicalResampler
+
+	mu          sync.Mutex
+	nativeRing  [nativeSnapshotCapacity]platform.Frame
+	nativeIndex int
+}
+
+func (v *canonicalSessionView) remembersNative() bool {
+	return v.native.X > v.canonical.X && v.native.Y > v.canonical.Y
+}
+
+func (v *canonicalSessionView) rememberNative(f platform.Frame) {
+	if !v.remembersNative() || f.ID == 0 || f.Image == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for i := range v.nativeRing {
+		if v.nativeRing[i].ID == f.ID {
+			return
+		}
+	}
+	v.nativeRing[v.nativeIndex] = f
+	v.nativeIndex = (v.nativeIndex + 1) % len(v.nativeRing)
+}
+
+func (v *canonicalSessionView) nativeLinesFor(frameID uint64, canonical []LineRegion) (*image.RGBA, image.Rectangle, []LineRegion, bool) {
+	if !v.remembersNative() || frameID == 0 || len(canonical) == 0 {
+		return nil, image.Rectangle{}, nil, false
+	}
+	v.mu.Lock()
+	var snap platform.Frame
+	for i := range v.nativeRing {
+		if v.nativeRing[i].ID == frameID {
+			snap = v.nativeRing[i]
+			break
+		}
+	}
+	v.mu.Unlock()
+	if snap.Image == nil {
+		return nil, image.Rectangle{}, nil, false
+	}
+	nativeContent := image.Rectangle{Max: v.native}
+	if snap.Content != nativeContent {
+		return nil, image.Rectangle{}, nil, false
+	}
+	scaled := make([]LineRegion, len(canonical))
+	for i, line := range canonical {
+		r := scaleCanonicalRect(line.Rect, v.canonical, v.native)
+		if r.Empty() || !snap.CoversRegion(r) {
+			return nil, image.Rectangle{}, nil, false
+		}
+		scaled[i] = LineRegion{Role: line.Role, Rect: r}
+	}
+	return snap.Image, nativeContent, scaled, true
+}
+
+func scaleCanonicalRect(r image.Rectangle, canonical, native image.Point) image.Rectangle {
+	if r.Empty() || canonical.X <= 0 || canonical.Y <= 0 || native.X <= 0 || native.Y <= 0 {
+		return image.Rectangle{}
+	}
+	minX := int(math.Round(float64(r.Min.X) * float64(native.X) / float64(canonical.X)))
+	minY := int(math.Round(float64(r.Min.Y) * float64(native.Y) / float64(canonical.Y)))
+	maxX := int(math.Round(float64(r.Max.X) * float64(native.X) / float64(canonical.X)))
+	maxY := int(math.Round(float64(r.Max.Y) * float64(native.Y) / float64(canonical.Y)))
+	return image.Rect(minX, minY, maxX, maxY).Intersect(image.Rectangle{Max: native})
 }
 
 func (v *canonicalSessionView) Observe() (platform.Observation, error) {
@@ -492,6 +564,7 @@ func (v *canonicalSessionView) Frame(ctx context.Context, req platform.FrameRequ
 	if f.Image == nil || f.Image.Bounds() != wantNative || f.Content != wantNative || f.Coverage != nil {
 		return f, nil
 	}
+	v.rememberNative(f)
 	canonicalRect := image.Rectangle{Max: v.canonical}
 	dst := image.NewRGBA(canonicalRect)
 	v.resampler.resampleRect(f.Image, dst, canonicalRect)
@@ -548,6 +621,7 @@ func (v *canonicalSessionView) frameRegion(ctx context.Context, rf platform.Regi
 		return platform.Frame{}, platform.NewFault(platform.CodeFrameConfigMismatch,
 			fmt.Sprintf("collect: canonical session: regional frame (content %v) does not cover native support %v", f.Content, nativeRegion))
 	}
+	v.rememberNative(f)
 	dst := image.NewRGBA(region)
 	v.resampler.resampleRect(f.Image, dst, region)
 	f.Image = dst
@@ -587,6 +661,7 @@ func (v *canonicalSessionView) frameRegions(ctx context.Context, srf platform.Sp
 				fmt.Sprintf("collect: canonical session: sparse frame does not cover native support %v", nr))
 		}
 	}
+	v.rememberNative(f)
 	dst := image.NewRGBA(canonicalBounds)
 	for _, r := range regions {
 		v.resampler.resampleRect(f.Image, dst, r)

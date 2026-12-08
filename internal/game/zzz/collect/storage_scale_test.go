@@ -10,6 +10,7 @@ import (
 
 	"github.com/LoTwT/youkai/internal/platform"
 	"github.com/LoTwT/youkai/internal/scan"
+	"github.com/LoTwT/youkai/internal/storageconfig"
 )
 
 func TestWindowsStorageDisplayPolicy(t *testing.T) {
@@ -89,8 +90,8 @@ func TestWindowsStorageProfileForMultiRes(t *testing.T) {
 			t.Fatalf("profile(%s).Layout.Validate: %v", tc.name, err)
 		}
 		if tc.name == "2560x1440" {
-			if profile.Layout.Cell.Border != image.Rect(-66, -35, -58, 35) {
-				t.Fatalf("2K Cell.Border = %v, want (-66,-35)-(-58,35)", profile.Layout.Cell.Border)
+			if profile.Layout.Cell.Border != image.Rect(-67, -35, -56, 35) {
+				t.Fatalf("2K Cell.Border = %v, want (-67,-35)-(-56,35)", profile.Layout.Cell.Border)
 			}
 			if got, want := len(profile.Layout.CardPositions[4].masks), len(storageCardPosition5.masks)+1; got != want {
 				t.Fatalf("2K slot-5 mask count = %d, want %d", got, want)
@@ -587,6 +588,93 @@ func TestCardGlyph23LowerAsymmetryDisambiguationAndVeto(t *testing.T) {
 		if got := m.positionVerdict(makeClear2A(0, 0), window, layout.CardPositions); got != (PositionVerdict{Position: 2}) {
 			t.Fatalf("fast=%v synthetic black lower half = %+v, want slot 2", fast, got)
 		}
+	}
+}
+
+func TestCanonicalSessionNativeLinesFor(t *testing.T) {
+	canonical := image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight)
+	native2K := image.Pt(2560, 1440)
+	layout := StorageLayout()
+	lines := layout.detailLines(4)
+
+	// 2K sparse FrameRegions covering the detail tile should retain native
+	// pixels for OCR lines and map LineName (1405,272)-(1835,305) to
+	// (1873,363)-(2447,407).
+	m := newPixelMatcher(layout, StorageCalibration(), storageconfig.Config{FocusedDetail: true})
+	if len(m.storageTiles) == 0 {
+		t.Fatal("expected storageTiles to be populated")
+	}
+	sess := &fakeCanonicalBothSession{
+		fakeCanonicalBaseSession: &fakeCanonicalBaseSession{
+			frame: platform.Frame{
+				ID:      42,
+				Image:   syntheticPatternRGBA(native2K),
+				Content: image.Rectangle{Max: native2K},
+			},
+		},
+	}
+	view := wrapCanonicalSession(sess, native2K, canonical)
+	srf, ok := view.(platform.SparseRegionFramer)
+	if !ok {
+		t.Fatal("expected wrapped 2K session to implement SparseRegionFramer")
+	}
+	f, err := srf.FrameRegions(context.Background(), platform.FrameRequest{}, m.storageTiles)
+	if err != nil {
+		t.Fatalf("FrameRegions: %v", err)
+	}
+	provider, ok := view.(nativeLineProvider)
+	if !ok {
+		t.Fatal("expected wrapped 2K session to implement nativeLineProvider")
+	}
+	img, content, nativeLines, ok := provider.nativeLinesFor(f.ID, lines)
+	if !ok {
+		t.Fatal("nativeLinesFor(42) = false, want true")
+	}
+	if content != (image.Rectangle{Max: native2K}) {
+		t.Fatalf("native content = %v, want %v", content, image.Rectangle{Max: native2K})
+	}
+	if img == nil {
+		t.Fatal("native image is nil")
+	}
+	wantName := image.Rect(1873, 363, 2447, 407)
+	if nativeLines[0].Role != LineName || nativeLines[0].Rect != wantName {
+		t.Fatalf("native LineName = %+v, want role=%q rect=%v", nativeLines[0], LineName, wantName)
+	}
+	for _, nl := range nativeLines {
+		if !nl.Rect.In(img.Bounds()) {
+			t.Fatalf("native line %q rect %v not inside image bounds %v", nl.Role, nl.Rect, img.Bounds())
+		}
+	}
+
+	// Eviction after more than nativeSnapshotCapacity distinct frames.
+	for id := uint64(43); id <= 42+nativeSnapshotCapacity; id++ {
+		sess.frame.ID = id
+		if _, err := srf.FrameRegions(context.Background(), platform.FrameRequest{}, m.storageTiles); err != nil {
+			t.Fatalf("FrameRegions(%d): %v", id, err)
+		}
+	}
+	if _, _, _, ok := provider.nativeLinesFor(42, lines); ok {
+		t.Fatal("expected frame 42 to be evicted from native snapshot ring")
+	}
+	if _, _, _, ok := provider.nativeLinesFor(42+nativeSnapshotCapacity, lines); !ok {
+		t.Fatal("expected latest frame to remain in native snapshot ring")
+	}
+
+	// Upscaling sessions (< 1080p) must not override canonical lines.
+	native720 := image.Pt(1280, 720)
+	upSess := &fakeCanonicalBaseSession{
+		frame: platform.Frame{
+			ID:      7,
+			Image:   syntheticPatternRGBA(native720),
+			Content: image.Rectangle{Max: native720},
+		},
+	}
+	upView := wrapCanonicalSession(upSess, native720, canonical)
+	if _, err := upView.Frame(context.Background(), platform.FrameRequest{}); err != nil {
+		t.Fatalf("720p Frame: %v", err)
+	}
+	if _, _, _, ok := upView.(nativeLineProvider).nativeLinesFor(7, lines); ok {
+		t.Fatal("upscaling session must not supply native OCR lines")
 	}
 }
 

@@ -610,13 +610,12 @@ func WindowsStorageProfileFor(client image.Point) (WindowsStorageProfile, error)
 	if tier.Name == "2560x1440" {
 		layout.PageTitleStencil = &storagePageTitle2560x1440
 		layout.DetailPositions = storageDetailPositions2560x1440
-		// On 2K area-box frames, the selection border at cols 5..8 sits 3–4 px
-		// further left relative to storageCardX centers, leaving only 2 columns
-		// (140 px) inside [-63,-58) that can dip to 70 px during breathing-glow
-		// troughs. Extending the left edge 3 px (still 3 px inside slot.Min.X)
-		// restores 5 full columns (350 px) across cols 5..8 without touching
-		// neighboring cards.
-		layout.Cell.Border = image.Rect(-66, -35, -58, 35)
+		// On 2K area-box frames, the selection border shifts left on cols 5..8
+		// (down to -67) and extends right to -57 on col 0 (C1); widening to
+		// [-67,-56) (still 2 px inside slot.Min.X and within the dark card
+		// frame) keeps both edges well above SelectionHitMin across breathing
+		// glow troughs without touching neighboring cards.
+		layout.Cell.Border = image.Rect(-67, -35, -56, 35)
 		if layout.panelRange != nil {
 			pr := *layout.panelRange
 			pr.sLabelSet = &storagePanelSLabelSet2560x1440

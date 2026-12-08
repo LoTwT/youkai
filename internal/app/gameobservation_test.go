@@ -596,3 +596,51 @@ func TestProjectDiscObservationAppliesFadeGainOnlyToLines(t *testing.T) {
 		t.Fatalf("source frame must not be mutated in place, got %+v", srcPx)
 	}
 }
+
+func TestProjectDiscObservationUsesNativeLineImageWhenProvided(t *testing.T) {
+	canonicalImg := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	canonicalImg.SetRGBA(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	canonicalImg.SetRGBA(4, 0, color.RGBA{R: 40, G: 50, B: 60, A: 255})
+
+	nativeImg := image.NewRGBA(image.Rect(0, 0, 12, 12))
+	nativeImg.SetRGBA(1, 2, color.RGBA{R: 180, G: 120, B: 60, A: 255})
+
+	obs := collect.Observation{
+		Image:       canonicalImg,
+		Content:     image.Rect(0, 0, 8, 8),
+		FrameID:     99,
+		Position:    2,
+		Page:        collect.PageDriveStorage,
+		FadeGain:    255.0 / 180.0,
+		Lines:       []collect.LineRegion{{Role: collect.LineName, Rect: image.Rect(0, 0, 4, 4)}},
+		Context:     []collect.LineRegion{{Role: collect.LineDetailAvatar, Rect: image.Rect(4, 0, 8, 4)}},
+		LineImage:   nativeImg,
+		LineContent: image.Rect(0, 0, 12, 12),
+		LineRegions: []collect.LineRegion{{Role: collect.LineName, Rect: image.Rect(1, 2, 7, 6)}},
+	}
+	projected, err := ProjectDiscObservation(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := projected.(Observation)
+	if len(got.Lines) != 1 {
+		t.Fatalf("len(Lines) = %d, want 1", len(got.Lines))
+	}
+	if b := got.Lines[0].Image.Bounds(); b != image.Rect(0, 0, 6, 4) {
+		t.Fatalf("native line crop bounds = %v, want (0,0)-(6,4)", b)
+	}
+	if want := "frame 99 rect 1,2,7,6"; got.Lines[0].Source != want {
+		t.Fatalf("line source = %q, want %q", got.Lines[0].Source, want)
+	}
+	linePx := got.Lines[0].Image.(*image.RGBA).RGBAAt(0, 0)
+	if linePx.R != 255 || linePx.G != 170 || linePx.B != 85 || linePx.A != 255 {
+		t.Fatalf("native line pixel after FadeGain = %+v, want {255 170 85 255}", linePx)
+	}
+	ctxPx := got.Context[0].Image.(*image.RGBA).RGBAAt(0, 0)
+	if ctxPx.R != 40 || ctxPx.G != 50 || ctxPx.B != 60 {
+		t.Fatalf("context must stay on canonical image, got %+v", ctxPx)
+	}
+	if strings.Contains(string(got.Capture), "LineImage") || strings.Contains(string(got.Capture), "LineRegions") {
+		t.Fatalf("runtime native line fields leaked into Capture JSON: %s", got.Capture)
+	}
+}
