@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -184,6 +185,7 @@ type canonicalResampler struct {
 	xTaps    []resampleTap
 	yTaps    []resampleTap
 	maxYTaps int
+	fast4to3 bool
 }
 
 func newCanonicalResampler(srcSize, dstSize image.Point) *canonicalResampler {
@@ -195,12 +197,15 @@ func newCanonicalResampler(srcSize, dstSize image.Point) *canonicalResampler {
 			maxY = len(t.weights)
 		}
 	}
+	fast4to3 := srcSize.X > dstSize.X && srcSize.Y > dstSize.Y &&
+		srcSize.X*3 == dstSize.X*4 && srcSize.Y*3 == dstSize.Y*4
 	return &canonicalResampler{
 		srcSize:  srcSize,
 		dstSize:  dstSize,
 		xTaps:    xTaps,
 		yTaps:    yTaps,
 		maxYTaps: maxY,
+		fast4to3: fast4to3,
 	}
 }
 
@@ -360,10 +365,18 @@ func (r *canonicalResampler) supportRect(dstRect image.Rectangle) image.Rectangl
 	return image.Rect(minX, minY, maxX, maxY)
 }
 
-// resampleRect resamples pixels needed for dstRect from src into dst using a
-// streaming row ring buffer. Caller guarantees dstRect is non-empty, inside
-// dst.Bounds(), inside r.dstSize, and supportRect(dstRect) is inside src.Bounds().
+// resampleRect resamples pixels needed for dstRect from src into dst. Caller
+// guarantees dstRect is non-empty, inside dst.Bounds(), inside r.dstSize, and
+// supportRect(dstRect) is inside src.Bounds().
 func (r *canonicalResampler) resampleRect(src, dst *image.RGBA, dstRect image.Rectangle) {
+	if r.fast4to3 {
+		resampleRect4to3(src, dst, dstRect)
+		return
+	}
+	r.resampleRectGeneric(src, dst, dstRect)
+}
+
+func (r *canonicalResampler) resampleRectGeneric(src, dst *image.RGBA, dstRect image.Rectangle) {
 	w := dstRect.Dx()
 	cacheRows := r.maxYTaps
 	rowStride := w * 4
@@ -439,6 +452,287 @@ func clampUint8(v int32) uint8 {
 		return 255
 	}
 	return uint8(v)
+}
+
+var resample4to3BufPool = sync.Pool{
+	New: func() any {
+		return new([]uint16)
+	},
+}
+
+func acquire4to3RowBufs(rowElems int) (*[]uint16, []uint16, []uint16) {
+	need := rowElems * 2
+	holder := resample4to3BufPool.Get().(*[]uint16)
+	buf := *holder
+	if cap(buf) < need {
+		buf = make([]uint16, need)
+		*holder = buf
+	} else {
+		buf = buf[:need]
+	}
+	return holder, buf[:rowElems:rowElems], buf[rowElems:need:need]
+}
+
+// resampleRect4to3 is a bit-exact fast path for exact 4:3 box-area downscaling
+// (e.g. 2560x1440 -> 1920x1080). For every 4 source pixels -> 3 destination
+// pixels, the normalized box-area weights are exactly [3/4,1/4], [1/2,1/2],
+// [1/4,3/4], which matches resampleRectGeneric bit-for-bit across all 256^4
+// RGBA inputs while eliminating tap lookups, allocations, and single-core bottlenecks.
+func resampleRect4to3(src, dst *image.RGBA, dstRect image.Rectangle) {
+	w := dstRect.Dx()
+	h := dstRect.Dy()
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if maxByRows := h / 32; workers > maxByRows {
+		workers = maxByRows
+	}
+	if workers <= 1 || w*h < 49152 || h < 64 {
+		resampleStrip4to3(src, dst, dstRect.Min.X, dstRect.Max.X, dstRect.Min.Y, dstRect.Max.Y)
+		return
+	}
+
+	// Align interior strip cuts to multiples of 3 output rows so adjacent
+	// workers never share or recompute boundary source rows.
+	step := ((h + workers - 1) / workers)
+	if rem := step % 3; rem != 0 {
+		step += 3 - rem
+	}
+	if step < 3 {
+		step = 3
+	}
+
+	yMin, yMax := dstRect.Min.Y, dstRect.Max.Y
+	var wg sync.WaitGroup
+	firstEnd := yMin + step
+	if firstEnd < yMax {
+		if rem := firstEnd % 3; rem != 0 {
+			firstEnd += 3 - rem
+		}
+	}
+	if firstEnd >= yMax {
+		resampleStrip4to3(src, dst, dstRect.Min.X, dstRect.Max.X, yMin, yMax)
+		return
+	}
+	for y0 := firstEnd; y0 < yMax; y0 += step {
+		y1 := y0 + step
+		if y1 > yMax {
+			y1 = yMax
+		}
+		wg.Add(1)
+		go func(startY, endY int) {
+			defer wg.Done()
+			resampleStrip4to3(src, dst, dstRect.Min.X, dstRect.Max.X, startY, endY)
+		}(y0, y1)
+	}
+	resampleStrip4to3(src, dst, dstRect.Min.X, dstRect.Max.X, yMin, firstEnd)
+	wg.Wait()
+}
+
+func resampleStrip4to3(src, dst *image.RGBA, xMin, xMax, yMin, yMax int) {
+	w := xMax - xMin
+	rowElems := w * 4
+	holder, b0, b1 := acquire4to3RowBufs(rowElems)
+	defer resample4to3BufPool.Put(holder)
+
+	srcMinX := src.Rect.Min.X
+	srcMinY := src.Rect.Min.Y
+	srcStride := src.Stride
+	srcPix := src.Pix
+	dstMinX := dst.Rect.Min.X
+	dstMinY := dst.Rect.Min.Y
+	dstStride := dst.Stride
+	dstPix := dst.Pix
+
+	dy := yMin
+	// Handle leading unaligned output rows (yMin % 3 != 0).
+	if rem := dy % 3; rem != 0 {
+		groupY := (dy / 3) * 4
+		if rem == 1 {
+			sy1 := groupY + 1
+			sy2 := groupY + 2
+			filterRow4to3(srcPix[(sy1-srcMinY)*srcStride:], srcMinX, xMin, xMax, b0)
+			filterRow4to3(srcPix[(sy2-srcMinY)*srcStride:], srcMinX, xMin, xMax, b1)
+			dstOff := (dy-dstMinY)*dstStride + (xMin-dstMinX)*4
+			blendRow4to3Phase1(b0, b1, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+			dy++
+			if dy < yMax {
+				sy3 := groupY + 3
+				filterRow4to3(srcPix[(sy3-srcMinY)*srcStride:], srcMinX, xMin, xMax, b0)
+				dstOff += dstStride
+				blendRow4to3Phase2(b1, b0, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+				dy++
+			}
+		} else { // rem == 2
+			sy2 := groupY + 2
+			sy3 := groupY + 3
+			filterRow4to3(srcPix[(sy2-srcMinY)*srcStride:], srcMinX, xMin, xMax, b0)
+			filterRow4to3(srcPix[(sy3-srcMinY)*srcStride:], srcMinX, xMin, xMax, b1)
+			dstOff := (dy-dstMinY)*dstStride + (xMin-dstMinX)*4
+			blendRow4to3Phase2(b0, b1, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+			dy++
+		}
+	}
+
+	// Main aligned 4-source-row -> 3-destination-row loop using only 2 L1-hot row buffers.
+	for ; dy+3 <= yMax; dy += 3 {
+		sy := (dy / 3) * 4
+		sOff := (sy - srcMinY) * srcStride
+		dstOff := (dy-dstMinY)*dstStride + (xMin-dstMinX)*4
+
+		filterRow4to3(srcPix[sOff:], srcMinX, xMin, xMax, b0)
+		filterRow4to3(srcPix[sOff+srcStride:], srcMinX, xMin, xMax, b1)
+		blendRow4to3Phase0(b0, b1, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+
+		filterRow4to3(srcPix[sOff+srcStride*2:], srcMinX, xMin, xMax, b0)
+		dstOff += dstStride
+		blendRow4to3Phase1(b1, b0, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+
+		filterRow4to3(srcPix[sOff+srcStride*3:], srcMinX, xMin, xMax, b1)
+		dstOff += dstStride
+		blendRow4to3Phase2(b0, b1, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+	}
+
+	// Handle trailing 1 or 2 output rows (dy % 3 == 0 guaranteed here).
+	if dy < yMax {
+		sy := (dy / 3) * 4
+		sOff := (sy - srcMinY) * srcStride
+		dstOff := (dy-dstMinY)*dstStride + (xMin-dstMinX)*4
+
+		filterRow4to3(srcPix[sOff:], srcMinX, xMin, xMax, b0)
+		filterRow4to3(srcPix[sOff+srcStride:], srcMinX, xMin, xMax, b1)
+		blendRow4to3Phase0(b0, b1, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+		dy++
+		if dy < yMax {
+			filterRow4to3(srcPix[sOff+srcStride*2:], srcMinX, xMin, xMax, b0)
+			dstOff += dstStride
+			blendRow4to3Phase1(b1, b0, dstPix[dstOff:dstOff+rowElems:dstOff+rowElems])
+		}
+	}
+}
+
+func filterRow4to3(srcRow []byte, srcMinX, xMin, xMax int, out []uint16) {
+	dx := xMin
+	doff := 0
+
+	// Leading unaligned pixels (xMin % 3 != 0).
+	if rem := dx % 3; rem != 0 {
+		groupX := (dx / 3) * 4
+		if rem == 1 {
+			soff := (groupX + 1 - srcMinX) * 4
+			s := srcRow[soff : soff+8 : soff+8]
+			d := out[doff : doff+4 : doff+4]
+			d[0] = (uint16(s[0]) + uint16(s[4])) << 1
+			d[1] = (uint16(s[1]) + uint16(s[5])) << 1
+			d[2] = (uint16(s[2]) + uint16(s[6])) << 1
+			d[3] = (uint16(s[3]) + uint16(s[7])) << 1
+			dx++
+			doff += 4
+			if dx < xMax {
+				soff += 4
+				s = srcRow[soff : soff+8 : soff+8]
+				d = out[doff : doff+4 : doff+4]
+				d[0] = uint16(s[0]) + uint16(s[4])*3
+				d[1] = uint16(s[1]) + uint16(s[5])*3
+				d[2] = uint16(s[2]) + uint16(s[6])*3
+				d[3] = uint16(s[3]) + uint16(s[7])*3
+				dx++
+				doff += 4
+			}
+		} else { // rem == 2
+			soff := (groupX + 2 - srcMinX) * 4
+			s := srcRow[soff : soff+8 : soff+8]
+			d := out[doff : doff+4 : doff+4]
+			d[0] = uint16(s[0]) + uint16(s[4])*3
+			d[1] = uint16(s[1]) + uint16(s[5])*3
+			d[2] = uint16(s[2]) + uint16(s[6])*3
+			d[3] = uint16(s[3]) + uint16(s[7])*3
+			dx++
+			doff += 4
+		}
+	}
+
+	// Main aligned 4-source-pixel -> 3-destination-pixel unrolled loop.
+	soff := ((dx/3)*4 - srcMinX) * 4
+	for ; dx+3 <= xMax; dx += 3 {
+		s := srcRow[soff : soff+16 : soff+16]
+		d := out[doff : doff+12 : doff+12]
+		d[0] = uint16(s[0])*3 + uint16(s[4])
+		d[1] = uint16(s[1])*3 + uint16(s[5])
+		d[2] = uint16(s[2])*3 + uint16(s[6])
+		d[3] = uint16(s[3])*3 + uint16(s[7])
+
+		d[4] = (uint16(s[4]) + uint16(s[8])) << 1
+		d[5] = (uint16(s[5]) + uint16(s[9])) << 1
+		d[6] = (uint16(s[6]) + uint16(s[10])) << 1
+		d[7] = (uint16(s[7]) + uint16(s[11])) << 1
+
+		d[8] = uint16(s[8]) + uint16(s[12])*3
+		d[9] = uint16(s[9]) + uint16(s[13])*3
+		d[10] = uint16(s[10]) + uint16(s[14])*3
+		d[11] = uint16(s[11]) + uint16(s[15])*3
+
+		soff += 16
+		doff += 12
+	}
+
+	// Trailing 1 or 2 pixels (dx % 3 == 0 guaranteed here).
+	if dx < xMax {
+		s := srcRow[soff : soff+8 : soff+8]
+		d := out[doff : doff+4 : doff+4]
+		d[0] = uint16(s[0])*3 + uint16(s[4])
+		d[1] = uint16(s[1])*3 + uint16(s[5])
+		d[2] = uint16(s[2])*3 + uint16(s[6])
+		d[3] = uint16(s[3])*3 + uint16(s[7])
+		dx++
+		doff += 4
+		if dx < xMax {
+			soff += 4
+			s = srcRow[soff : soff+8 : soff+8]
+			d = out[doff : doff+4 : doff+4]
+			d[0] = (uint16(s[0]) + uint16(s[4])) << 1
+			d[1] = (uint16(s[1]) + uint16(s[5])) << 1
+			d[2] = (uint16(s[2]) + uint16(s[6])) << 1
+			d[3] = (uint16(s[3]) + uint16(s[7])) << 1
+		}
+	}
+}
+
+func blendRow4to3Phase0(r0, r1 []uint16, dst []byte) {
+	for i := 0; i < len(dst); i += 4 {
+		a := r0[i : i+4 : i+4]
+		b := r1[i : i+4 : i+4]
+		d := dst[i : i+4 : i+4]
+		d[0] = uint8((uint32(a[0])*3 + uint32(b[0]) + 8) >> 4)
+		d[1] = uint8((uint32(a[1])*3 + uint32(b[1]) + 8) >> 4)
+		d[2] = uint8((uint32(a[2])*3 + uint32(b[2]) + 8) >> 4)
+		d[3] = uint8((uint32(a[3])*3 + uint32(b[3]) + 8) >> 4)
+	}
+}
+
+func blendRow4to3Phase1(r0, r1 []uint16, dst []byte) {
+	for i := 0; i < len(dst); i += 4 {
+		a := r0[i : i+4 : i+4]
+		b := r1[i : i+4 : i+4]
+		d := dst[i : i+4 : i+4]
+		d[0] = uint8((uint32(a[0]) + uint32(b[0]) + 4) >> 3)
+		d[1] = uint8((uint32(a[1]) + uint32(b[1]) + 4) >> 3)
+		d[2] = uint8((uint32(a[2]) + uint32(b[2]) + 4) >> 3)
+		d[3] = uint8((uint32(a[3]) + uint32(b[3]) + 4) >> 3)
+	}
+}
+
+func blendRow4to3Phase2(r0, r1 []uint16, dst []byte) {
+	for i := 0; i < len(dst); i += 4 {
+		a := r0[i : i+4 : i+4]
+		b := r1[i : i+4 : i+4]
+		d := dst[i : i+4 : i+4]
+		d[0] = uint8((uint32(a[0]) + uint32(b[0])*3 + 8) >> 4)
+		d[1] = uint8((uint32(a[1]) + uint32(b[1])*3 + 8) >> 4)
+		d[2] = uint8((uint32(a[2]) + uint32(b[2])*3 + 8) >> 4)
+		d[3] = uint8((uint32(a[3]) + uint32(b[3])*3 + 8) >> 4)
+	}
 }
 
 // wrapCanonicalSession adapts a native-resolution platform session onto the

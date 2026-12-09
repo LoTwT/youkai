@@ -754,8 +754,82 @@ func BenchmarkCanonicalResampleFull2560x1440(b *testing.B) {
 	benchmarkCanonicalResample(b, image.Pt(2560, 1440), image.Rect(0, 0, 1920, 1080))
 }
 
+func BenchmarkCanonicalResampleStorageTiles2560x1440(b *testing.B) {
+	layout := StorageLayout()
+	m := newPixelMatcher(layout, StorageCalibration(), storageconfig.Config{FocusedDetail: true})
+	src := syntheticPatternRGBA(image.Pt(2560, 1440))
+	r := newCanonicalResampler(image.Pt(2560, 1440), image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight))
+	var bounds image.Rectangle
+	for _, tile := range m.storageTiles {
+		bounds = bounds.Union(tile)
+	}
+	dst := image.NewRGBA(bounds)
+	b.ResetTimer()
+	for b.Loop() {
+		for _, tile := range m.storageTiles {
+			r.resampleRect(src, dst, tile)
+		}
+	}
+}
+
 func BenchmarkCanonicalResampleDetail2560x1440(b *testing.B) {
 	benchmarkCanonicalResample(b, image.Pt(2560, 1440), image.Rect(1401, 255, 1851, 875))
+}
+
+func TestCanonicalResample4to3BitExact(t *testing.T) {
+	native := image.Pt(2560, 1440)
+	canonical := image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight)
+	r := newCanonicalResampler(native, canonical)
+	if !r.fast4to3 {
+		t.Fatal("expected fast4to3=true for 2560x1440 -> 1920x1080")
+	}
+	src := syntheticPatternRGBA(native)
+	// Paint extreme channel edge values in top-left 16x16 to stress rounding.
+	edgeVals := []uint8{0, 1, 2, 127, 128, 253, 254, 255}
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			idx := (y*16 + x) % len(edgeVals)
+			src.SetRGBA(x, y, color.RGBA{
+				R: edgeVals[idx],
+				G: edgeVals[(idx+3)%len(edgeVals)],
+				B: edgeVals[(idx+5)%len(edgeVals)],
+				A: edgeVals[(idx+7)%len(edgeVals)],
+			})
+		}
+	}
+
+	// Test full frame + all 3x3 phase alignments + small/odd rects + storageTiles.
+	rects := []image.Rectangle{
+		image.Rect(0, 0, 1920, 1080),
+		image.Rect(0, 0, 1, 1),
+		image.Rect(1, 1, 2, 2),
+		image.Rect(2, 2, 3, 3),
+		image.Rect(1, 1, 10, 10),
+		image.Rect(2, 1, 11, 9),
+		image.Rect(1, 2, 9, 11),
+		image.Rect(1401, 255, 1851, 875),
+		image.Rect(70, 184, 1320, 956),
+		image.Rect(71, 185, 1319, 955),
+		image.Rect(72, 186, 1318, 954),
+	}
+	for _, rect := range rects {
+		// Also test with a cropped src (matching FrameRegion / FrameRegions).
+		sup := r.supportRect(rect)
+		croppedSrc := image.NewRGBA(sup)
+		for y := sup.Min.Y; y < sup.Max.Y; y++ {
+			copy(
+				croppedSrc.Pix[(y-sup.Min.Y)*croppedSrc.Stride:(y-sup.Min.Y)*croppedSrc.Stride+sup.Dx()*4],
+				src.Pix[(y-src.Rect.Min.Y)*src.Stride+(sup.Min.X-src.Rect.Min.X)*4:(y-src.Rect.Min.Y)*src.Stride+(sup.Max.X-src.Rect.Min.X)*4],
+			)
+		}
+		gotFast := image.NewRGBA(rect)
+		gotGeneric := image.NewRGBA(rect)
+		resampleRect4to3(croppedSrc, gotFast, rect)
+		r.resampleRectGeneric(croppedSrc, gotGeneric, rect)
+		if !bytes.Equal(gotFast.Pix, gotGeneric.Pix) {
+			t.Fatalf("rect %v: fast 4:3 output differs from generic areaBox resampler", rect)
+		}
+	}
 }
 
 func BenchmarkCanonicalResampleFull1280x720(b *testing.B) {
