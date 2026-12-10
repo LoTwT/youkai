@@ -65,6 +65,9 @@ type Controller struct {
 	// setup fault rather than falling back to a layout for another
 	// display configuration.
 	TraversalForClient func(image.Point) (Traversal, error)
+	// DisplayPolicy, when set, supplies the Windows local display policy for
+	// platform precheck instead of WindowsLocalDisplayPolicy.
+	DisplayPolicy func() (platform.WindowDisplayPolicy, error)
 	// ScanPositions limits the session to selected wheel positions (the
 	// partial-rescan range). Empty keeps the historical full range. The
 	// built traversal must implement PositionScoped; a traversal without
@@ -129,7 +132,11 @@ func (c *Controller) displayPolicy() (*platform.WindowDisplayPolicy, error) {
 	if c.Target.ExecutablePath == "" {
 		return nil, nil
 	}
-	policy, err := WindowsLocalDisplayPolicy()
+	policyFn := c.DisplayPolicy
+	if policyFn == nil {
+		policyFn = WindowsLocalDisplayPolicy
+	}
+	policy, err := policyFn()
 	if err != nil {
 		return nil, err
 	}

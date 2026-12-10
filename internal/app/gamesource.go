@@ -101,6 +101,10 @@ type GameScanSource struct {
 	// client area the platform precheck accepted (the Windows local
 	// client, W2c). It takes precedence over Traversal.
 	TraversalForClient func(image.Point) (collect.Traversal, error)
+	// DisplayPolicy, when set, supplies the Windows local display policy for
+	// readiness checks and session precheck instead of
+	// collect.WindowsLocalDisplayPolicy.
+	DisplayPolicy func() (platform.WindowDisplayPolicy, error)
 	// Mode is the scope's mode label: "observeOnly" or "traverse". Empty
 	// keeps the historical observe-only label.
 	Mode string
@@ -255,6 +259,7 @@ func (g *GameScanSource) newScan(target platform.TargetSpec, rescan *RescanReque
 			Hotkey:             g.Hotkey,
 			Traversal:          g.Traversal,
 			TraversalForClient: g.TraversalForClient,
+			DisplayPolicy:      g.DisplayPolicy,
 			ScanPositions:      positions,
 			Stop:               g.stop,
 		},

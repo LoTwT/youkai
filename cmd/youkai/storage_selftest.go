@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"image"
 
 	"github.com/LoTwT/youkai/internal/app"
 	"github.com/LoTwT/youkai/internal/game/zzz/collect"
@@ -46,16 +45,26 @@ func verifyWindowsStorageSelfTest(getenv func(string) string) (string, error) {
 		return "", err
 	}
 	game, ok := source.(*app.GameScanSource)
-	if !ok || game.TraversalForClient == nil {
+	if !ok || game.TraversalForClient == nil || game.DisplayPolicy == nil {
 		return "", errors.New("the Windows drive storage entry is unavailable")
 	}
-	th, err := game.TraversalForClient(image.Pt(1920, 1080))
+	policy, err := game.DisplayPolicy()
 	if err != nil {
 		return "", err
 	}
-	inv, ok := th.(*collect.Inventory)
-	if !ok || inv.Layout.Page != collect.PageDriveStorage {
-		return "", errors.New("the executable does not select the Windows drive storage entry")
+	openTiers := collect.OpenStorageClientTiers()
+	if len(policy.OpenTiers) != len(openTiers) {
+		return "", errors.New("the Windows drive storage display policy disagrees with the opened tiers")
+	}
+	for _, tier := range openTiers {
+		th, err := game.TraversalForClient(tier.Client)
+		if err != nil {
+			return "", err
+		}
+		inv, ok := th.(*collect.Inventory)
+		if !ok || inv.Layout.Page != collect.PageDriveStorage {
+			return "", errors.New("the executable does not select the Windows drive storage entry")
+		}
 	}
 	return windowsStorageDescription(settings)
 }

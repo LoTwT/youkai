@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LoTwT/youkai/internal/game/zzz/collect"
 	"github.com/LoTwT/youkai/internal/platform"
 	"github.com/LoTwT/youkai/internal/record"
 )
@@ -292,6 +293,18 @@ func TestGameScanSourceReadinessPassesTheConfirmedTarget(t *testing.T) {
 	}
 	if port.got.Target.HandleHint != 0 || port.got.Target.ExecutablePath != `C:\game\ZenlessZoneZero.exe` {
 		t.Fatalf("a fixed-target source must keep its configured target: %+v", port.got.Target)
+	}
+
+	storageSrc := &GameScanSource{
+		Port:          port,
+		Client:        record.ClientWindowsLocal,
+		DisplayPolicy: collect.WindowsStorageDisplayPolicy,
+	}
+	if _, err := storageSrc.CheckReadiness(target); err != nil {
+		t.Fatalf("storage source readiness: %v", err)
+	}
+	if port.got.Display == nil || len(port.got.Display.OpenTiers) != len(collect.OpenStorageClientTiers()) {
+		t.Fatalf("storage source display policy open tiers = %+v, want %+v", port.got.Display, collect.OpenStorageClientTiers())
 	}
 }
 

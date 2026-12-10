@@ -585,12 +585,13 @@ func StorageCalibration() Calibration {
 }
 
 // WindowsStorageProfile is the Windows local client's drive-storage
-// profile. Only the native 1920×1080 tier is opened for this entry; the
-// page has no scaled calibration, so another tier is refused rather than
-// stretched.
+// profile. Non-1080p opened tiers run through the canonical-1080p session
+// view so the calibrated 1920×1080 anchors, stencils, badge masks, LDA
+// classifier and avatar disc geometry remain the single source of truth.
 type WindowsStorageProfile struct {
 	Name         string
 	Tier         DisplayTier
+	Scale        float64
 	Layout       Layout
 	Calibration  Calibration
 	ScrollTiming ScrollTiming
@@ -600,18 +601,39 @@ type WindowsStorageProfile struct {
 // measured client area. The caller passes the size the platform precheck
 // accepted and froze.
 func WindowsStorageProfileFor(client image.Point) (WindowsStorageProfile, error) {
-	tier, err := openClientTier(client)
+	tier, err := openStorageClientTier(client)
 	if err != nil {
 		return WindowsStorageProfile{}, err
 	}
-	if tier.Name != "1920x1080" {
-		return WindowsStorageProfile{}, fmt.Errorf(
-			"collect: windows storage: tier %s is not calibrated for the drive-storage page; only 1920x1080 is open", tier.Name)
+	layout := StorageLayout()
+	layout.Name = "winlocal-storage-" + tier.Name
+	if tier.Name == "2560x1440" {
+		layout.PageTitleStencil = &storagePageTitle2560x1440
+		layout.DetailPositions = storageDetailPositions2560x1440
+		// On 2K area-box frames, the selection border shifts left on cols 5..8
+		// (down to -67) and extends right to -57 on col 0 (C1); widening to
+		// [-67,-56) (still 2 px inside slot.Min.X and within the dark card
+		// frame) keeps both edges well above SelectionHitMin across breathing
+		// glow troughs without touching neighboring cards.
+		layout.Cell.Border = image.Rect(-67, -35, -56, 35)
+		if layout.panelRange != nil {
+			pr := *layout.panelRange
+			pr.sLabelSet = &storagePanelSLabelSet2560x1440
+			layout.panelRange = &pr
+		}
+		// 2K area-box downscaling can dim the narrow top tip of slot-1 badges
+		// slightly below 180 (measured F1=0.8785 vs runner-up 0.6323, margin
+		// 0.2462). Require a stricter 0.15 margin alongside the 0.85 floor.
+		layout.CardPositions[0].minScore = 0.85
+		layout.CardPositions[0].minMargin = 0.15
+		layout.CardPositions[4].masks = append(append([]glyphMask(nil), layout.CardPositions[4].masks...), storageCardPosition5C2560x1440)
+		layout.CardPositions[5].masks = append(append([]glyphMask(nil), layout.CardPositions[5].masks...), storageCardPosition6E2560x1440)
 	}
 	return WindowsStorageProfile{
 		Name:         "windowsStorage-" + tier.Name,
 		Tier:         tier,
-		Layout:       StorageLayout(),
+		Scale:        float64(tier.Client.X) / float64(ReferenceCanvasWidth),
+		Layout:       layout,
 		Calibration:  StorageCalibration(),
 		ScrollTiming: MacCloudScrollTiming(),
 	}, nil
@@ -636,14 +658,15 @@ func (p WindowsStorageProfile) InventoryWithConfig(settings storageconfig.Config
 		Matcher:                NewScrollEvidenceMatcher(pixel),
 		RequirePanelRangeProof: true,
 		ScrollTiming:           &timing,
+		nativeClient:           p.Tier.Client,
 		focusedStorageDetail:   settings.FocusedDetail,
 		fastStorageScroll:      settings.FastScroll,
 	}
 }
 
 func (p WindowsStorageProfile) Diagnostic() string {
-	return fmt.Sprintf("profile=%s tier=%s layout=%s panel_range_required=true timing=%s",
-		p.Name, p.Tier.Name, p.Layout.Name, WindowsLocalTimingProvenance)
+	return fmt.Sprintf("profile=%s tier=%s client=%s scale=%.4f layout=%s panel_range_required=true timing=%s",
+		p.Name, p.Tier.Name, pointString(p.Tier.Client), p.Scale, p.Layout.Name, WindowsLocalTimingProvenance)
 }
 
 func (inv *Inventory) storagePage() bool { return inv.Layout.Page == PageDriveStorage }

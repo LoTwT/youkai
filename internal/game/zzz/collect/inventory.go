@@ -43,6 +43,10 @@ type Inventory struct {
 	fastStorageScroll bool
 	// focusedStorageDetail enables regional pre-click checks and focused detail attribution.
 	focusedStorageDetail bool
+	// nativeClient, when non-zero and different from Layout.Image, adapts the
+	// session onto the canonical Layout.Image canvas while mapping dispatched
+	// coordinates back to native client pixels.
+	nativeClient image.Point
 	// RequirePanelRangeProof enables the reset and S effect gates for a
 	// profile with calibrated PanelEvidence.Range. The legacy path can
 	// collect observations with unproven range and partial coverage.
@@ -305,6 +309,13 @@ type Observation struct {
 	// metadata for the application projection and is excluded from the
 	// persisted capture JSON.
 	AvatarMatch *AvatarMatchSpec `json:"-"`
+	// LineImage, LineContent and LineRegions optionally supply higher-resolution
+	// native pixels for OCR line crops when the traversal ran through a
+	// downscaling canonical session adapter (e.g. 2560×1440 → 1920×1080).
+	// Runtime-only and excluded from the persisted capture JSON.
+	LineImage   *image.RGBA     `json:"-"`
+	LineContent image.Rectangle `json:"-"`
+	LineRegions []LineRegion    `json:"-"`
 	// Lines are the detail pane's line regions actually present on this
 	// disc, in reading order: name, level, main, sub1..sub3 and, only for
 	// a four-substat disc, sub4.
@@ -412,6 +423,10 @@ type positionScope struct {
 // Collect prepares every position itself (filter reset and top evidence).
 // Failures carry anchorsMissing or pageUnverified; the matcher's evidence
 // rides along.
+func (inv *Inventory) sessionView(sess platform.Session) SessionView {
+	return wrapCanonicalSession(sess, inv.nativeClient, inv.Layout.Image)
+}
+
 func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error {
 	if _, err := inv.positionOrder(); err != nil {
 		return scan.NewFault(platform.CodeInvalidOperation, fmt.Errorf("collect: precheck: %w", err))
@@ -419,7 +434,7 @@ func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error
 	if err := inv.Layout.Validate(); err != nil {
 		return scan.NewFault(CodeAnchorsMissing, err)
 	}
-	var view SessionView = sess
+	view := inv.sessionView(sess)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -446,24 +461,36 @@ func (inv *Inventory) Precheck(ctx context.Context, sess platform.Session) error
 			"collect: precheck: frame %d arrived under geometry %d while the observation bound %d",
 			frame.ID, frame.Geometry, geo))
 	}
-	if !inv.Layout.MatchesFrame(frame.Image.Bounds().Size(), frame.Content) {
+	var imgSize image.Point
+	if frame.Image != nil {
+		imgSize = frame.Image.Bounds().Size()
+	}
+	if frame.Image == nil || !inv.Layout.MatchesFrame(imgSize, frame.Content) {
 		client := "windowsLocal"
+		expectedImage := inv.Layout.Image
+		expectedContent := inv.Layout.Content
+		if inv.nativeClient != (image.Point{}) && inv.nativeClient != inv.Layout.Image {
+			expectedImage = inv.nativeClient
+			expectedContent = image.Rectangle{Max: inv.nativeClient}
+		}
 		params := map[string]string{
 			"client":          client,
-			"image":           pointString(frame.Image.Bounds().Size()),
+			"image":           pointString(imgSize),
 			"content":         rectString(frame.Content),
-			"expectedImage":   pointString(inv.Layout.Image),
-			"expectedContent": rectString(inv.Layout.Content),
+			"expectedImage":   pointString(expectedImage),
+			"expectedContent": rectString(expectedContent),
 		}
 		if strings.HasPrefix(inv.Layout.Name, "maccloud") {
 			client = "macosCloud"
 			params["client"] = client
+		} else if inv.storagePage() {
+			params["allowed"] = openStorageTierNames()
 		} else {
 			params["allowed"] = openTierNames()
 		}
 		return scan.NewFaultWithParams(platform.CodeFrameConfigMismatch, fmt.Errorf(
 			"collect: precheck: the captured configuration (image %v, content %v) is not this layout's (image %v, content %v)",
-			boundsOrNil(frame.Image), frame.Content, inv.Layout.Image, inv.Layout.Content),
+			boundsOrNil(frame.Image), frame.Content, expectedImage, expectedContent),
 			params)
 	}
 	if !inv.Layout.FitsContent(frame.Content) {
@@ -645,7 +672,7 @@ func (inv *Inventory) updateCoverage() {
 // Collect implements Traversal: run the navigation state machine on the
 // prepared session.
 func (inv *Inventory) Collect(ctx context.Context, sess platform.Session, h *scan.ControllerHandle) error {
-	var view SessionView = sess
+	view := inv.sessionView(sess)
 	run := &inventoryRun{
 		inv:  inv,
 		view: view,
@@ -2201,6 +2228,7 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 		focusedInput := run.inv.focusedStorageDetail && attempt == 0 && seed != nil && run.pacedStorageDetailEnabled(seed.frame) &&
 			run.focusedStorageAnchor(storagePixelMatcher(run.inv.matcher()), seed.frame, i) != nil
 		var pre awaitOutcome
+		waitingForBadges := false
 		if run.canReuseAdmittedPreClick(seed, i, attempt, focusedInput, preStart) {
 			pre = *seed
 			pre.class = awaitStable
@@ -2211,7 +2239,6 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 			}
 			checkStorageBadges := run.inv.fullScope() && run.storageDetailRecoveryEnabled() && run.ledger != nil &&
 				run.rangeProof.Verified && run.filterActive
-			waitingForBadges := false
 			pre = run.awaitCheckedFramesWithReader(ctx, func(f platform.Frame, m PageMatch) (bool, error) {
 				if !run.positionListVerdict(m) {
 					return false, nil
@@ -2258,8 +2285,8 @@ func (run *inventoryRun) visitSlot(ctx context.Context, i int) (err error) {
 					len(run.inv.Layout.Slots), pre.match.Evidence))
 			}
 			return scan.NewFault(CodeNavigationMismatch, fmt.Errorf(
-				"collect: the list never showed %s occupied and stable within the budget (last verdict %s)",
-				target, pre.match.Page))
+				"collect: the list never showed %s occupied and stable within the budget (last verdict %s, frame %d, waitingBadges=%t: %s)",
+				target, pre.match.Page, pre.frame.ID, waitingForBadges, pre.match.Evidence))
 		}
 		// A click can make the client scroll the selected item into view
 		// after the detail settled. No input since the last admitted item
@@ -3148,6 +3175,13 @@ func (run *inventoryRun) admit(slot *scan.Slot, out detailOutcome, pre platform.
 		Association:        assoc,
 		PreClickFrameID:    preID,
 		Evidence:           run.admissionEvidence(target, pre, out, attempt, assoc, ref),
+	}
+	if provider, ok := run.view.(nativeLineProvider); ok {
+		if img, content, lines, ok := provider.nativeLinesFor(out.frame.ID, obs.Lines); ok {
+			obs.LineImage = img
+			obs.LineContent = content
+			obs.LineRegions = lines
+		}
 	}
 	if ref != nil {
 		obs.Reference = &ReferenceEvidence{
@@ -5963,6 +5997,9 @@ func (run *inventoryRun) geometryChanged(f platform.Frame) error {
 func wrapObservationErr(err error) error {
 	var f *platform.Fault
 	if errors.As(err, &f) {
+		if len(f.Params) > 0 {
+			return scan.NewFaultWithParams(f.Code, faultCause(f), f.Params)
+		}
 		return scan.NewFault(f.Code, faultCause(f))
 	}
 	return scan.NewFault(platform.CodeObservationFailed, err)

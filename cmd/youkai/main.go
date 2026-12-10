@@ -651,6 +651,7 @@ func discoveredWindowsSource(host func() (platform.Port, error), traversal func(
 		Client:             record.ClientWindowsLocal,
 		Mode:               "traverse",
 		TraversalForClient: traversal,
+		DisplayPolicy:      collect.WindowsStorageDisplayPolicy,
 	}
 	log.Printf("youkai: game scan source wired: client=%s source=%q target=confirm-one-discovered-window timing=%s",
 		src.Client, label, collect.WindowsLocalTimingProvenance)
