@@ -474,9 +474,9 @@ type winSession struct {
 }
 
 var (
-	_ Session            = (*winSession)(nil)
-	_ Activator          = (*winSession)(nil)
-	_ RegionFramer       = (*winSession)(nil)
+	_ Session                    = (*winSession)(nil)
+	_ Activator                  = (*winSession)(nil)
+	_ RegionFramer               = (*winSession)(nil)
 	_ SparseRegionFramer         = (*winSession)(nil)
 	_ BufferedSparseRegionFramer = (*winSession)(nil)
 )
