@@ -247,10 +247,9 @@ func LookupAgentByKey(key string) (Agent, bool) {
 }
 
 // agentSkinAvatars maps fairy numeric agent ids to optional alternate-outfit
-// circular avatar base names available in Nanoka 3.4 (27 portraits across 21
-// agents). Alternate skins whose IconRoleCircle asset is absent upstream
-// (currently 1601_01 Sunbringer and 1661_01 Robin) are intentionally omitted
-// so those outfits resolve to unknown rather than guessing.
+// circular avatar base names (29 portraits across 23 agents: 27 from Nanoka
+// 3.4 plus 1601_01 Sunbringer and 1661_01 Robin from Enka Network where Nanoka
+// returned 404).
 var agentSkinAvatars = map[int][]string{
 	1031: {"IconRoleCircle12_01"},
 	1091: {"IconRoleCircle13_01"},
@@ -271,8 +270,10 @@ var agentSkinAvatars = map[int][]string{
 	1561: {"IconRoleCircle64_01"},
 	1581: {"IconRoleCircle67_01", "IconRoleCircle67_02", "IconRoleCircle67_03"},
 	1591: {"IconRoleCircle66_01"},
+	1601: {"IconRoleCircle1601_01"},
 	1631: {"IconRoleCircle1631_01"},
 	1641: {"IconRoleCircle1641_01", "IconRoleCircle1641_02"},
+	1661: {"IconRoleCircle1661_01"},
 }
 
 // Agents returns a copy of the complete agent table in fairy source-id

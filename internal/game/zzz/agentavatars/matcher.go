@@ -1,8 +1,8 @@
 // Package agentavatars identifies the equipper of a drive disc from the
 // game's circular agent avatars. All 65 Nanoka 3.4 catalog agents carry an
-// embedded default IconRoleCircle image, plus 27 available alternate-outfit
-// (skin) circular portraits (92 embedded WebP assets total), so matching
-// never touches the network.
+// embedded default IconRoleCircle image, plus 29 alternate-outfit (skin)
+// circular portraits (94 embedded WebP assets total: 27 from Nanoka 3.4 and
+// 1601_01/1661_01 from Enka Network), so matching never touches the network.
 //
 // The matcher is deliberately conservative. It scores each candidate
 // template against both the detail-pane avatar (primary evidence) and the
