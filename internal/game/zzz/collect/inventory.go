@@ -5424,7 +5424,11 @@ func (run *inventoryRun) awaitScrollFramesWithTop(ctx context.Context, before pl
 				}
 				total := direct
 				if !storageAction {
-					total = matchScroll(before, f)
+					if sameFrameContent(candidate, f) {
+						total = candidateScroll
+					} else {
+						total = matchScroll(before, f)
+					}
 					trace.noteBefore(f, total)
 					if total.SelectionConflict ||
 						(candidateScroll.Displaced && total.Displaced && total.Rows != candidateScroll.Rows) {

@@ -2118,3 +2118,113 @@ func TestDetailBaselinePrefersLastAdmittedDetail(t *testing.T) {
 		t.Fatalf("baseline after admission = %d, want the last admitted detail 10", got.ID)
 	}
 }
+
+type countingScrollMatcher struct {
+	scrollScriptMatcher
+	beforeCalls map[uint64]int
+}
+
+func (m *countingScrollMatcher) MatchScroll(before, after platform.Frame) ScrollMatch {
+	if before.ID == 1 {
+		if m.beforeCalls == nil {
+			m.beforeCalls = make(map[uint64]int)
+		}
+		m.beforeCalls[after.ID]++
+	}
+	return m.scrollScriptMatcher.MatchScroll(before, after)
+}
+
+// TestAwaitScrollReusesCandidateOnSameFrameContent pins that settling on an
+// identical immutable frame reuses candidateScroll instead of re-running
+// MatchScroll(before, f), while distinct settle frames still run the full
+// action-level re-check.
+func TestAwaitScrollReusesCandidateOnSameFrameContent(t *testing.T) {
+	now := time.Now()
+	layout := MacCloudLayout()
+	imgBefore := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	imgAfter := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	imgDistinct := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	content := image.Rect(0, 0, 16, 16)
+	before := platform.Frame{ID: 1, Geometry: 1, Image: imgBefore, Content: content, ArrivedAt: now}
+	disp := ScrollMatch{
+		Displaced: true,
+		Rows:      2,
+		Matches:   scriptedDisplacement(layout, 2),
+		Evidence:  "scripted 2-row displacement",
+	}
+
+	t.Run("same frame content skips redundant before comparison", func(t *testing.T) {
+		matcher := &countingScrollMatcher{
+			scrollScriptMatcher: scrollScriptMatcher{
+				rows:    layout.Rows,
+				columns: layout.Columns,
+				verdict: map[scrollPair]ScrollMatch{
+					{before: 1, after: 2}: disp,
+				},
+			},
+		}
+		view := &scrollScriptView{
+			frames: []platform.Frame{
+				{ID: 2, Geometry: 1, Image: imgAfter, Content: content, ArrivedAt: now.Add(10 * time.Millisecond)},
+				{ID: 3, Geometry: 1, Image: imgAfter, Content: content, ArrivedAt: now.Add(20 * time.Millisecond)},
+				{ID: 4, Geometry: 1, Image: imgAfter, Content: content, ArrivedAt: now.Add(30 * time.Millisecond)},
+			},
+		}
+		inv := &Inventory{
+			Layout:       layout,
+			Matcher:      matcher,
+			ScrollBudget: time.Second,
+			ScrollTiming: &ScrollTiming{MotionStartBudget: 40 * time.Millisecond, SettleBudget: 100 * time.Millisecond, SettleObservations: 2},
+			ScrollNow:    func() time.Time { return now },
+		}
+		run := &inventoryRun{inv: inv, view: view, geo: 1, position: 1}
+		out, err := run.awaitScroll(context.Background(), before)
+		if err != nil {
+			t.Fatalf("awaitScroll: %v", err)
+		}
+		if !out.displaced || !out.settled || out.match.Rows != 2 {
+			t.Fatalf("unexpected outcome: displaced=%t settled=%t rows=%d", out.displaced, out.settled, out.match.Rows)
+		}
+		if matcher.beforeCalls[2] != 1 || matcher.beforeCalls[3] != 0 || matcher.beforeCalls[4] != 0 {
+			t.Fatalf("MatchScroll(before, f) calls = %v, want only frame 2 called once", matcher.beforeCalls)
+		}
+	})
+
+	t.Run("distinct settle frame still checks before comparison", func(t *testing.T) {
+		matcher := &countingScrollMatcher{
+			scrollScriptMatcher: scrollScriptMatcher{
+				rows:    layout.Rows,
+				columns: layout.Columns,
+				verdict: map[scrollPair]ScrollMatch{
+					{before: 1, after: 2}: disp,
+					{before: 2, after: 3}: {Stationary: true, Evidence: "distinct frame still"},
+					{before: 1, after: 3}: {SelectionConflict: true, Undecided: true, Evidence: "conflict on distinct frame"},
+				},
+			},
+		}
+		view := &scrollScriptView{
+			frames: []platform.Frame{
+				{ID: 2, Geometry: 1, Image: imgAfter, Content: content, ArrivedAt: now.Add(10 * time.Millisecond)},
+				{ID: 3, Geometry: 1, Image: imgDistinct, Content: content, ArrivedAt: now.Add(20 * time.Millisecond)},
+			},
+			blockAfter: true,
+		}
+		inv := &Inventory{
+			Layout:       layout,
+			Matcher:      matcher,
+			ScrollBudget: 30 * time.Millisecond,
+			ScrollTiming: &ScrollTiming{MotionStartBudget: 20 * time.Millisecond, SettleBudget: 20 * time.Millisecond, SettleObservations: 2},
+		}
+		run := &inventoryRun{inv: inv, view: view, geo: 1, position: 1}
+		out, err := run.awaitScroll(context.Background(), before)
+		if err != nil {
+			t.Fatalf("awaitScroll: %v", err)
+		}
+		if out.displaced || !out.match.SelectionConflict {
+			t.Fatalf("distinct settle frame conflict not detected: displaced=%t conflict=%t", out.displaced, out.match.SelectionConflict)
+		}
+		if matcher.beforeCalls[3] != 1 {
+			t.Fatalf("MatchScroll(before, 3) calls = %d, want 1", matcher.beforeCalls[3])
+		}
+	})
+}
