@@ -891,6 +891,24 @@ func (c *frameClock) Now() time.Time { return c.now }
 
 func (c *frameClock) Advance(step time.Duration) { c.now = c.now.Add(step) }
 
+// useScrollFrameClock drives awaitScroll's budget and frame arrival times from
+// served frames instead of wall-clock time, so slow CI hosts cannot time out a
+// scroll wait while PixelMatcher.MatchScroll is still running.
+func useScrollFrameClock(h *traversalHarness, budget, step time.Duration) {
+	clock := &frameClock{now: time.Now()}
+	h.inv.ScrollNow = clock.Now
+	h.inv.ScrollBudget = budget
+	baseFrame := h.session.FrameFn
+	h.session.FrameFn = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
+		clock.Advance(step)
+		f, err := baseFrame(ctx, req)
+		if err == nil {
+			f.ArrivedAt = clock.Now()
+		}
+		return f, err
+	}
+}
+
 func newTraversalHarness(t *testing.T, game *scriptedGame) *traversalHarness {
 	t.Helper()
 	l := collect.MacCloudLayout()
@@ -1414,9 +1432,9 @@ func TestSinglePageScrollCarriesOverlap(t *testing.T) {
 	items[3] = false
 	game := newScriptedGame(items...)
 	h := newTraversalHarness(t, game)
-	// The pixel matcher's full-list search is deliberately expensive; the
-	// race detector multiplies it. Keep the settle wait above one pass.
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	// Advance the scroll budget by frames, not wall time: PixelMatcher's
+	// full-list correspondence search must not time out on a loaded CI host.
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 
@@ -1469,7 +1487,7 @@ func TestSinglePageThreeRowScroll(t *testing.T) {
 	game := newScriptedGame(items...)
 	game.scrollRows = 3
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 	obs := h.observations()
@@ -1499,18 +1517,7 @@ func TestSinglePageScrollCandidateFollowsInertia(t *testing.T) {
 	// Advance the scroll budget by frames, not wall time: a slow matcher
 	// pass must not cut the inertia observation short. Twenty-four frames
 	// cover the staged displacement and its settle (T6b, F7).
-	clock := &frameClock{now: time.Now()}
-	h.inv.ScrollNow = clock.Now
-	h.inv.ScrollBudget = 1200 * time.Millisecond
-	baseFrame := game.frame
-	h.session.FrameFn = func(ctx context.Context, req platform.FrameRequest) (platform.Frame, error) {
-		clock.Advance(50 * time.Millisecond)
-		f, err := baseFrame(ctx, req)
-		if err == nil {
-			f.ArrivedAt = clock.Now()
-		}
-		return f, err
-	}
+	useScrollFrameClock(h, 1200*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 	obs := h.observations()
@@ -2090,7 +2097,7 @@ func TestSinglePageBottomConfirmationMustBeStationary(t *testing.T) {
 	game := newScriptedGame(items...)
 	game.forceBottom = true
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	snap := h.endCompleted()
 	if snap.Counts.Captured != 20 {
@@ -2115,7 +2122,7 @@ func TestSinglePageScrollLostDegradesPosition(t *testing.T) {
 	game := newScriptedGame(items...)
 	game.scrollJump = 10
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	snap := h.endCompleted()
 	if snap.Counts.Captured != 20 {
@@ -2337,7 +2344,7 @@ func TestTraverseWalksSixPositions(t *testing.T) {
 	game.setList(5, listOf(2))
 	game.setList(6, listOf(1))
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 
@@ -2488,7 +2495,7 @@ func TestTraverseScrollEvidenceDoesNotLeakAcrossPositions(t *testing.T) {
 	game := newScriptedGame(items...)
 	game.setList(2, listOf(1))
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 
@@ -2853,7 +2860,7 @@ func TestTraverseTopLostThenContinues(t *testing.T) {
 	game.viewport = 5
 	game.topJumpRows = 5
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	lost := new(loseNextScrollMatcher)
 	lost.Matcher = h.inv.Matcher
 	lost.armed = true
@@ -2874,7 +2881,7 @@ func TestTraversePrecheckAcceptsMidListStart(t *testing.T) {
 	game := newScriptedGame(listOf(24)...) // six rows
 	game.viewport = 5
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 	obs := h.observations()
@@ -2898,7 +2905,7 @@ func TestTraverseTopClaimMustSettleAtRealStart(t *testing.T) {
 	game.topJumpRows = 2
 	game.falseTopViewport = 2
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	h.endCompleted()
 
@@ -3056,7 +3063,7 @@ func TestScrollPageDepartureAfterCandidateStopsSession(t *testing.T) {
 	}
 	game := newScriptedGame(items...)
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.inv.Matcher = &unknownAfterCandidateMatcher{Matcher: h.inv.Matcher}
 	h.start()
 	snap := h.endFailed(collect.CodePositionLost)
@@ -3079,7 +3086,7 @@ func TestBottomPageDepartureAfterCandidateStopsSession(t *testing.T) {
 	game := newScriptedGame(items...)
 	game.forceBottom = true
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.inv.Matcher = &unknownAfterCandidateMatcher{Matcher: h.inv.Matcher}
 	h.start()
 	snap := h.endFailed(collect.CodeNavigationMismatch)
@@ -3102,7 +3109,7 @@ func TestScrollWheelChangeStopsSession(t *testing.T) {
 	game := newScriptedGame(items...)
 	game.wheelAfterAdvance = 2
 	h := newTraversalHarness(t, game)
-	h.inv.ScrollBudget = 800 * time.Millisecond
+	useScrollFrameClock(h, 800*time.Millisecond, 50*time.Millisecond)
 	h.start()
 	snap := h.endFailed(collect.CodeNavigationMismatch)
 	if snap.Trigger == nil || !strings.Contains(snap.Trigger.Message, "changed the wheel position to 2") {
