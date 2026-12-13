@@ -30,7 +30,15 @@ type desktopDuplication struct {
 
 func NewDesktopDuplication() DesktopRegionCapture { return &desktopDuplication{} }
 
-func (d *desktopDuplication) CaptureRegions(ctx context.Context, geo ClientGeometry, regions []PixelRect, after time.Time) (result RegionCaptureResult, err error) {
+func (d *desktopDuplication) CaptureRegions(ctx context.Context, geo ClientGeometry, regions []PixelRect, after time.Time) (RegionCaptureResult, error) {
+	return d.captureRegions(ctx, geo, regions, after, nil)
+}
+
+func (d *desktopDuplication) CaptureRegionsInto(ctx context.Context, geo ClientGeometry, regions []PixelRect, after time.Time, dst []byte) (RegionCaptureResult, error) {
+	return d.captureRegions(ctx, geo, regions, after, dst)
+}
+
+func (d *desktopDuplication) captureRegions(ctx context.Context, geo ClientGeometry, regions []PixelRect, after time.Time, dst []byte) (result RegionCaptureResult, err error) {
 	bounds := geo.Client
 	if err := checkCaptureRect(bounds); err != nil {
 		return result, err
@@ -80,10 +88,16 @@ func (d *desktopDuplication) CaptureRegions(ctx context.Context, geo ClientGeome
 	}
 	width, height := bounds.Dx(), bounds.Dy()
 	needBytes := width * height * 4
-	if len(d.nextBuf) != needBytes {
-		d.nextBuf = make([]byte, needBytes)
+	usingCallerBuf := len(dst) == needBytes
+	var pixels []byte
+	if usingCallerBuf {
+		pixels = dst
+	} else {
+		if len(d.nextBuf) != needBytes {
+			d.nextBuf = make([]byte, needBytes)
+		}
+		pixels = d.nextBuf
 	}
-	pixels := d.nextBuf
 	deadline := time.Now().Add(46 * time.Millisecond)
 	for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
 		if err := ctx.Err(); err != nil {
@@ -95,9 +109,11 @@ func (d *desktopDuplication) CaptureRegions(ctx context.Context, geo ClientGeome
 			&tiles[0], C.UINT(len(tiles)), (*C.uint8_t)(unsafe.Pointer(&pixels[0])))
 		switch hr {
 		case C.S_OK:
-			// Hand ownership of pixels off immediately so a post-read cancel
-			// never retains a partially-tiled buffer for the next capture.
-			d.nextBuf = nil
+			// Hand ownership of internal pixels off immediately so a post-read
+			// cancel never retains a partially-tiled buffer for the next capture.
+			if !usingCallerBuf {
+				d.nextBuf = nil
+			}
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}

@@ -271,10 +271,11 @@ func structuredDisc(obs Observation, lines []RecognizedLine) *zzz.StructuredDisc
 		})
 		rec.Slot = 0
 	}
+	agentID, _ := obs.EquippedAgent()
 	structured := zzz.ToStructuredWithState(rec, obs.Rarity, zzz.CaptureState{
 		ManagementState: obs.ManagementState,
 		EquippedState:   obs.EquippedState,
-		AgentID:         obs.AgentID,
+		AgentID:         agentID,
 	}, issues)
 	return &structured
 }

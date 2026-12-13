@@ -474,10 +474,11 @@ type winSession struct {
 }
 
 var (
-	_ Session            = (*winSession)(nil)
-	_ Activator          = (*winSession)(nil)
-	_ RegionFramer       = (*winSession)(nil)
-	_ SparseRegionFramer = (*winSession)(nil)
+	_ Session                    = (*winSession)(nil)
+	_ Activator                  = (*winSession)(nil)
+	_ RegionFramer               = (*winSession)(nil)
+	_ SparseRegionFramer         = (*winSession)(nil)
+	_ BufferedSparseRegionFramer = (*winSession)(nil)
 )
 
 // ClientAreaReporter implements the optional measured-client-area
@@ -864,21 +865,30 @@ func (s *winSession) FrameRegion(ctx context.Context, req FrameRequest, region i
 }
 
 func (s *winSession) FrameRegions(ctx context.Context, req FrameRequest, regions []image.Rectangle) (Frame, error) {
+	f, _, err := s.frameRegions(ctx, req, regions, nil, false)
+	return f, err
+}
+
+func (s *winSession) FrameRegionsInto(ctx context.Context, req FrameRequest, regions []image.Rectangle, buf []byte) (Frame, []byte, error) {
+	return s.frameRegions(ctx, req, regions, buf, true)
+}
+
+func (s *winSession) frameRegions(ctx context.Context, req FrameRequest, regions []image.Rectangle, buf []byte, useBuf bool) (Frame, []byte, error) {
 	geo, err := s.captureGeometry(ctx, req)
 	if err != nil {
-		return Frame{}, err
+		return Frame{}, buf, err
 	}
 	client := image.Rect(0, 0, geo.Client.Dx(), geo.Client.Dy())
 	var bounds image.Rectangle
 	for _, r := range regions {
 		if r.Empty() || !r.In(client) {
-			return Frame{}, &Fault{Code: CodeGeometryInvalid, Class: ClassBroken,
+			return Frame{}, buf, &Fault{Code: CodeGeometryInvalid, Class: ClassBroken,
 				Message: "capture region is empty or extends outside the client", At: s.adapter.now()}
 		}
 		bounds = bounds.Union(r)
 	}
 	if bounds.Empty() {
-		return Frame{}, &Fault{Code: CodeGeometryInvalid, Class: ClassBroken,
+		return Frame{}, buf, &Fault{Code: CodeGeometryInvalid, Class: ClassBroken,
 			Message: "regional capture requires at least one region", At: s.adapter.now()}
 	}
 	origin := geo.Client.Min
@@ -896,7 +906,23 @@ func (s *winSession) FrameRegions(ctx context.Context, req FrameRequest, regions
 		for i, r := range regions {
 			tiles[i] = toScreen(r)
 		}
-		result, err := s.desktopRegions.CaptureRegions(ctx, geo, tiles, req.After)
+		var result windows.RegionCaptureResult
+		var err error
+		if useBuf {
+			if buffered, ok := s.desktopRegions.(windows.BufferedDesktopRegionCapture); ok {
+				needBytes := bounds.Dx() * bounds.Dy() * 4
+				if cap(buf) < needBytes {
+					buf = make([]byte, needBytes)
+				} else {
+					buf = buf[:needBytes]
+				}
+				result, err = buffered.CaptureRegionsInto(ctx, geo, tiles, req.After, buf)
+			} else {
+				result, err = s.desktopRegions.CaptureRegions(ctx, geo, tiles, req.After)
+			}
+		} else {
+			result, err = s.desktopRegions.CaptureRegions(ctx, geo, tiles, req.After)
+		}
 		f.NativeCaptureDuration = result.Meta.CompletedAt.Sub(result.Meta.RequestedAt)
 		switch {
 		case err == nil:
@@ -907,11 +933,11 @@ func (s *winSession) FrameRegions(ctx context.Context, req FrameRequest, regions
 				f.Coverage = &FrameCoverage{Regions: append([]image.Rectangle(nil), regions...)}
 			}
 		case ctx.Err() != nil:
-			return Frame{}, ctx.Err()
+			return Frame{}, buf, ctx.Err()
 		case errors.Is(err, windows.ErrDesktopFrameIdle), errors.Is(err, windows.ErrDesktopUnavailable):
 			f.CaptureFallback = true
 		default:
-			return Frame{}, mapWinFault(windows.NewFault(windows.CodeCaptureFailed, "DXGI regional capture failed", err,
+			return Frame{}, buf, mapWinFault(windows.NewFault(windows.CodeCaptureFailed, "DXGI regional capture failed", err,
 				windows.PhaseCapture, s.adapter.now(), geo.Version))
 		}
 	}
@@ -926,25 +952,25 @@ func (s *winSession) FrameRegions(ctx context.Context, req FrameRequest, regions
 			f.CaptureBackend = "gdi"
 		}
 		if fault != nil {
-			return Frame{}, mapWinFault(fault)
+			return Frame{}, buf, mapWinFault(fault)
 		}
 		pixels = capture.Image
 		f.ArrivedAt = capture.CompletedAt
 		f.NativeCaptureDuration += capture.CompletedAt.Sub(capture.RequestedAt)
 	}
 	if err := ctx.Err(); err != nil {
-		return Frame{}, err
+		return Frame{}, buf, err
 	}
 	f.Image = &image.RGBA{Pix: pixels.Pixels, Stride: pixels.Stride, Rect: bounds}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return Frame{}, &Fault{Code: CodeCaptureStopped, Class: ClassBroken,
+		return Frame{}, buf, &Fault{Code: CodeCaptureStopped, Class: ClassBroken,
 			Message: "the session is closed", At: s.adapter.now()}
 	}
 	s.frameSeq++
 	f.ID = s.frameSeq
-	return f, nil
+	return f, buf, nil
 }
 
 // Dispatch implements Session: observe (re-measure), precheck, gate,

@@ -47,11 +47,15 @@ func TestProjectDiscObservationMatchesAgentAvatar(t *testing.T) {
 	if !ok {
 		t.Fatalf("projection is %T, want app.Observation", projected)
 	}
-	if appObs.AgentID != 1311 {
-		t.Fatalf("agentId = %d, want 1311 (%s)", appObs.AgentID, appObs.AgentIDEvidence)
+	if appObs.AgentID != 0 || appObs.AgentIDEvidence != "" {
+		t.Fatalf("ProjectDiscObservation ran avatar matching synchronously: id=%d evidence=%q", appObs.AgentID, appObs.AgentIDEvidence)
 	}
-	if !strings.Contains(appObs.AgentIDEvidence, "1311") {
-		t.Fatalf("identity evidence does not name the agent: %s", appObs.AgentIDEvidence)
+	agentID, agentEvidence := appObs.EquippedAgent()
+	if agentID != 1311 {
+		t.Fatalf("agentId = %d, want 1311 (%s)", agentID, agentEvidence)
+	}
+	if !strings.Contains(agentEvidence, "1311") {
+		t.Fatalf("identity evidence does not name the agent: %s", agentEvidence)
 	}
 	if len(appObs.Context) != 4 {
 		t.Fatalf("context crops = %d, want qualityBadge/selectedCell/detailAvatar/listAvatar", len(appObs.Context))
@@ -104,8 +108,8 @@ func TestProjectDiscObservationKeepsUnreliableIdentityNull(t *testing.T) {
 		t.Fatalf("project mismatch: %v", err)
 	}
 	mismatch := projected.(Observation)
-	if mismatch.AgentID != 0 {
-		t.Fatalf("mixed avatars produced agentId %d: %s", mismatch.AgentID, mismatch.AgentIDEvidence)
+	if mismatchID, mismatchEvidence := mismatch.EquippedAgent(); mismatchID != 0 {
+		t.Fatalf("mixed avatars produced agentId %d: %s", mismatchID, mismatchEvidence)
 	}
 	structured := structuredDisc(mismatch, detailLines())
 	if structured.Data.Equipped.AgentID != nil || structured.Validation.Status != zzz.ValidationPassed {
@@ -252,10 +256,109 @@ func TestProjectDiscObservationStorageFixedGeometryAndJSONOmit(t *testing.T) {
 		t.Fatalf("ProjectDiscObservation: %v", err)
 	}
 	appObs := projected.(Observation)
-	if appObs.AgentID != 1581 {
-		t.Fatalf("agentId = %d, want 1581 (%s)", appObs.AgentID, appObs.AgentIDEvidence)
+	if appObs.AgentID != 0 || appObs.AgentIDEvidence != "" {
+		t.Fatalf("ProjectDiscObservation ran fixed-geometry avatar matching synchronously: id=%d evidence=%q", appObs.AgentID, appObs.AgentIDEvidence)
 	}
-	if !strings.Contains(appObs.AgentIDEvidence, "IconRoleCircle67_01") {
-		t.Fatalf("evidence did not record matched skin template: %s", appObs.AgentIDEvidence)
+	agentID, agentEvidence := appObs.EquippedAgent()
+	if agentID != 1581 {
+		t.Fatalf("agentId = %d, want 1581 (%s)", agentID, agentEvidence)
+	}
+	if !strings.Contains(agentEvidence, "IconRoleCircle67_01") {
+		t.Fatalf("evidence did not record matched skin template: %s", agentEvidence)
+	}
+	// Verify observedPayload and structuredDisc both receive the resolved verdict.
+	payloadRaw, err := observedPayload(appObs)
+	if err != nil {
+		t.Fatalf("observedPayload: %v", err)
+	}
+	var decoded struct {
+		EquippedAgentID       int    `json:"equippedAgentId"`
+		EquippedAgentEvidence string `json:"equippedAgentEvidence"`
+	}
+	if err := json.Unmarshal(payloadRaw, &decoded); err != nil {
+		t.Fatalf("unmarshal observedPayload: %v", err)
+	}
+	if decoded.EquippedAgentID != 1581 || !strings.Contains(decoded.EquippedAgentEvidence, "IconRoleCircle67_01") {
+		t.Fatalf("observedPayload = %+v, want id=1581 with IconRoleCircle67_01", decoded)
+	}
+	structured := structuredDisc(appObs, detailLines())
+	if structured == nil || structured.Data.Equipped == nil ||
+		structured.Data.Equipped.AgentID == nil || *structured.Data.Equipped.AgentID != 1581 {
+		t.Fatalf("structured equipped = %+v, want agentId 1581", structured)
+	}
+}
+
+// TestDeferredAgentMatchRunsOnceAcrossPersistenceAndRecognition checks that
+// deferred matching runs exactly once even when admission persistence and
+// recognition both read the observation.
+func TestDeferredAgentMatchRunsOnceAcrossPersistenceAndRecognition(t *testing.T) {
+	calls := 0
+	obs := Observation{
+		EquippedState: collect.EquippedStateEquipped,
+		avatarMatch: &deferredAgentMatch{
+			run: func() (int, string) {
+				calls++
+				return 1311, "agent avatar match: agent 1311 (synthetic)"
+			},
+		},
+	}
+	if calls != 0 {
+		t.Fatalf("calls = %d before resolution, want 0", calls)
+	}
+	raw, err := observedPayload(obs)
+	if err != nil {
+		t.Fatalf("observedPayload: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls after observedPayload = %d, want 1", calls)
+	}
+	if !strings.Contains(string(raw), `"equippedAgentId":1311`) {
+		t.Fatalf("observedPayload missing equippedAgentId: %s", raw)
+	}
+	structured := structuredDisc(obs, detailLines())
+	if calls != 1 {
+		t.Fatalf("calls after structuredDisc = %d, want 1 (memoized)", calls)
+	}
+	if structured == nil || structured.Data.Equipped == nil ||
+		structured.Data.Equipped.AgentID == nil || *structured.Data.Equipped.AgentID != 1311 {
+		t.Fatalf("structured equipped = %+v, want agentId 1311", structured)
+	}
+}
+
+func BenchmarkProjectDiscObservationEquipped(b *testing.B) {
+	layout := collect.StorageLayout()
+	skin, ok := agentavatars.AssetImage("IconRoleCircle67_01")
+	if !ok {
+		b.Fatal("AssetImage(IconRoleCircle67_01) failed")
+	}
+	const slot = 8
+	spec := layout.AvatarMatchSpecFor(slot)
+	frame := image.NewRGBA(layout.Content)
+	draw.Draw(frame, frame.Bounds(), &image.Uniform{C: color.RGBA{14, 13, 16, 255}}, image.Point{}, draw.Src)
+	xdraw.CatmullRom.Scale(frame, image.Rect(1462, 321, 1493, 352), skin, skin.Bounds(), xdraw.Over, nil)
+	lx0 := int(spec.List.CenterX - 18.0 + 0.5)
+	ly0 := int(spec.List.CenterY - 18.0 + 0.5)
+	xdraw.CatmullRom.Scale(frame, image.Rect(lx0, ly0, lx0+36, ly0+36), skin, skin.Bounds(), xdraw.Over, nil)
+
+	obs := collect.Observation{
+		Image:              frame,
+		Content:            layout.Content,
+		FrameID:            42,
+		Quality:            collect.QualityS,
+		Page:               collect.PageDriveStorage,
+		Position:           3,
+		ManagementState:    string(collect.ManagementLocked),
+		EquippedState:      collect.EquippedStateEquipped,
+		ManagementEvidence: "list badge locked",
+		EquippedEvidence:   "detail and list avatars present",
+		Lines:              layout.DetailLines,
+		Context:            avatarContext(layout, slot),
+		AvatarMatch:        spec,
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := ProjectDiscObservation(obs); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
