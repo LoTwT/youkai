@@ -716,6 +716,13 @@ func TestCanonicalSessionNativeLinesFor(t *testing.T) {
 		if !nl.Rect.In(img.Bounds()) {
 			t.Fatalf("native line %q rect %v not inside image bounds %v", nl.Role, nl.Rect, img.Bounds())
 		}
+		for y := nl.Rect.Min.Y; y < nl.Rect.Max.Y; y++ {
+			for x := nl.Rect.Min.X; x < nl.Rect.Max.X; x++ {
+				if img.RGBAAt(x, y) != sess.frame.Image.RGBAAt(x, y) {
+					t.Fatalf("native line %q pixel (%d,%d) = %v, want %v", nl.Role, x, y, img.RGBAAt(x, y), sess.frame.Image.RGBAAt(x, y))
+				}
+			}
+		}
 	}
 
 	// Eviction after more than nativeSnapshotCapacity distinct frames.
@@ -766,8 +773,201 @@ func BenchmarkCanonicalResampleStorageTiles2560x1440(b *testing.B) {
 	dst := image.NewRGBA(bounds)
 	b.ResetTimer()
 	for b.Loop() {
-		for _, tile := range m.storageTiles {
-			r.resampleRect(src, dst, tile)
+		r.resampleRects(src, dst, m.storageTiles)
+	}
+}
+
+type fakeCanonicalBufferedSparseSession struct {
+	*fakeCanonicalBaseSession
+	frames    []*image.RGBA
+	callIdx   int
+	bufAddrs  []*byte
+	intoCalls int
+}
+
+func (s *fakeCanonicalBufferedSparseSession) FrameRegions(ctx context.Context, req platform.FrameRequest, regions []image.Rectangle) (platform.Frame, error) {
+	f, _, err := s.FrameRegionsInto(ctx, req, regions, nil)
+	return f, err
+}
+
+func (s *fakeCanonicalBufferedSparseSession) FrameRegionsInto(_ context.Context, _ platform.FrameRequest, regions []image.Rectangle, buf []byte) (platform.Frame, []byte, error) {
+	s.intoCalls++
+	src := s.frames[s.callIdx%len(s.frames)]
+	s.callIdx++
+	var bounds image.Rectangle
+	for _, r := range regions {
+		bounds = bounds.Union(r)
+	}
+	need := bounds.Dx() * bounds.Dy() * 4
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
+	s.bufAddrs = append(s.bufAddrs, &buf[0])
+	out := &image.RGBA{Pix: buf, Stride: bounds.Dx() * 4, Rect: bounds}
+	for _, r := range regions {
+		copyRGBARect(out, src, r)
+	}
+	f := platform.Frame{
+		ID:      uint64(100 + s.callIdx),
+		Content: image.Rectangle{Max: src.Bounds().Size()},
+		Image:   out,
+	}
+	if len(regions) > 1 {
+		f.Coverage = &platform.FrameCoverage{Regions: append([]image.Rectangle(nil), regions...)}
+	}
+	return f, buf, nil
+}
+
+func TestCanonicalSessionBufferedSparseReusesScratchWithoutAliasing(t *testing.T) {
+	canonical := image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight)
+	native2K := image.Pt(2560, 1440)
+	layout := StorageLayout()
+	m := newPixelMatcher(layout, StorageCalibration(), storageconfig.Config{FocusedDetail: true})
+	lines := layout.detailLines(4)
+
+	// Verify compact right-side storageTiles stay mutually disjoint and shrink
+	// right-side pixels substantially vs the monolithic box.
+	var rightTiles []image.Rectangle
+	var rightPixels int
+	for _, tile := range m.storageTiles {
+		if tile.Max.X > layout.ListViewport.Max.X {
+			rightTiles = append(rightTiles, tile)
+			rightPixels += tile.Dx() * tile.Dy()
+		}
+	}
+	for i := 0; i < len(rightTiles); i++ {
+		for j := i + 1; j < len(rightTiles); j++ {
+			if rightTiles[i].Overlaps(rightTiles[j]) {
+				t.Fatalf("right-side storageTiles overlap: %v and %v", rightTiles[i], rightTiles[j])
+			}
+		}
+	}
+	if rightPixels > 120000 {
+		t.Fatalf("compact right-side storageTiles cover %d px, want <= 120000", rightPixels)
+	}
+
+	frameA := syntheticPatternRGBA(native2K)
+	frameB := syntheticPatternRGBA(native2K)
+	for i := 0; i < len(frameB.Pix); i += 4 {
+		frameB.Pix[i] ^= 0x5A
+		frameB.Pix[i+1] ^= 0x3C
+		frameB.Pix[i+2] ^= 0xC3
+	}
+
+	sess := &fakeCanonicalBufferedSparseSession{
+		fakeCanonicalBaseSession: &fakeCanonicalBaseSession{},
+		frames:                   []*image.RGBA{frameA, frameB},
+	}
+	view := wrapCanonicalSession(sess, native2K, canonical)
+	srf, ok := view.(platform.SparseRegionFramer)
+	if !ok {
+		t.Fatal("expected wrapped buffered session to implement SparseRegionFramer")
+	}
+	provider := view.(nativeLineProvider)
+
+	gotA, err := srf.FrameRegions(context.Background(), platform.FrameRequest{}, m.storageTiles)
+	if err != nil {
+		t.Fatalf("FrameRegions(A): %v", err)
+	}
+	gotB, err := srf.FrameRegions(context.Background(), platform.FrameRequest{}, m.storageTiles)
+	if err != nil {
+		t.Fatalf("FrameRegions(B): %v", err)
+	}
+	if sess.intoCalls != 2 || len(sess.bufAddrs) != 2 || sess.bufAddrs[0] != sess.bufAddrs[1] {
+		t.Fatalf("expected FrameRegionsInto to reuse one scratch buffer across calls (intoCalls=%d addrs=%v)", sess.intoCalls, sess.bufAddrs)
+	}
+	// Native line snapshots must preserve frameA's exact pixels even after frameB
+	// overwrote the shared native scratch buffer.
+	imgA, _, nativeLinesA, ok := provider.nativeLinesFor(gotA.ID, lines)
+	if !ok {
+		t.Fatalf("nativeLinesFor(%d) = false, want true", gotA.ID)
+	}
+	for _, nl := range nativeLinesA {
+		for y := nl.Rect.Min.Y; y < nl.Rect.Max.Y; y++ {
+			for x := nl.Rect.Min.X; x < nl.Rect.Max.X; x++ {
+				if imgA.RGBAAt(x, y) != frameA.RGBAAt(x, y) {
+					t.Fatalf("frameA native line %q pixel (%d,%d) was corrupted after reuse: got %v want %v",
+						nl.Role, x, y, imgA.RGBAAt(x, y), frameA.RGBAAt(x, y))
+				}
+			}
+		}
+	}
+	imgB, _, nativeLinesB, ok := provider.nativeLinesFor(gotB.ID, lines)
+	if !ok {
+		t.Fatalf("nativeLinesFor(%d) = false, want true", gotB.ID)
+	}
+	for _, nl := range nativeLinesB {
+		for y := nl.Rect.Min.Y; y < nl.Rect.Max.Y; y++ {
+			for x := nl.Rect.Min.X; x < nl.Rect.Max.X; x++ {
+				if imgB.RGBAAt(x, y) != frameB.RGBAAt(x, y) {
+					t.Fatalf("frameB native line %q pixel (%d,%d) mismatch: got %v want %v",
+						nl.Role, x, y, imgB.RGBAAt(x, y), frameB.RGBAAt(x, y))
+				}
+			}
+		}
+	}
+	// Verify resampleRects matches resampleRectGeneric bit-for-bit on m.storageTiles.
+	r := newCanonicalResampler(native2K, canonical)
+	var bounds image.Rectangle
+	for _, tile := range m.storageTiles {
+		bounds = bounds.Union(tile)
+	}
+	wantA := image.NewRGBA(bounds)
+	for _, tile := range m.storageTiles {
+		r.resampleRectGeneric(frameA, wantA, tile)
+	}
+	if !bytes.Equal(gotA.Image.Pix, wantA.Pix) {
+		t.Fatal("buffered resampleRects output differs from generic areaBox resampler on storageTiles")
+	}
+}
+
+func BenchmarkCanonicalFrameRegions2560x1440Buffered(b *testing.B) {
+	benchmarkCanonicalFrameRegions2560x1440(b, true)
+}
+
+func BenchmarkCanonicalFrameRegions2560x1440Unbuffered(b *testing.B) {
+	benchmarkCanonicalFrameRegions2560x1440(b, false)
+}
+
+func benchmarkCanonicalFrameRegions2560x1440(b *testing.B, buffered bool) {
+	canonical := image.Pt(ReferenceCanvasWidth, ReferenceCanvasHeight)
+	native2K := image.Pt(2560, 1440)
+	layout := StorageLayout()
+	m := newPixelMatcher(layout, StorageCalibration(), storageconfig.Config{FocusedDetail: true})
+	src := syntheticPatternRGBA(native2K)
+
+	var sess platform.Session
+	if buffered {
+		sess = &fakeCanonicalBufferedSparseSession{
+			fakeCanonicalBaseSession: &fakeCanonicalBaseSession{},
+			frames:                   []*image.RGBA{src},
+		}
+	} else {
+		sess = &fakeCanonicalSparseSession{
+			fakeCanonicalBaseSession: &fakeCanonicalBaseSession{
+				frame: platform.Frame{
+					ID:      1,
+					Image:   src,
+					Content: image.Rectangle{Max: native2K},
+				},
+			},
+		}
+	}
+	view := wrapCanonicalSession(sess, native2K, canonical)
+	srf := view.(platform.SparseRegionFramer)
+	ctx := context.Background()
+	// Warm up native scratch & 4-slot line ring so steady-state per-frame cost is measured.
+	for i := 0; i < nativeSnapshotCapacity+1; i++ {
+		if _, err := srf.FrameRegions(ctx, platform.FrameRequest{}, m.storageTiles); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := srf.FrameRegions(ctx, platform.FrameRequest{}, m.storageTiles); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

@@ -4,9 +4,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"sync"
 
 	"github.com/LoTwT/youkai/internal/game/zzz"
 )
+
+// deferredAgentMatch computes an equipped disc's avatar identity off the
+// synchronous capture path. It runs at most once and caches the verdict so
+// admission persistence (observedPayload) and recognition (structuredDisc)
+// observe identical AgentID and AgentIDEvidence values.
+type deferredAgentMatch struct {
+	once     sync.Once
+	run      func() (int, string)
+	agentID  int
+	evidence string
+}
+
+func (m *deferredAgentMatch) resolve() (int, string) {
+	m.once.Do(func() {
+		if m.run != nil {
+			m.agentID, m.evidence = m.run()
+			m.run = nil
+		}
+	})
+	return m.agentID, m.evidence
+}
 
 // LineCrop is one text-line crop of an observation, as the collection
 // controller admits it and the recognizer adapter recognizes it. The
@@ -72,11 +94,25 @@ type Observation struct {
 	// or did not accept an identity. It is persisted in the observed
 	// payload for audit; the avatar pixels live in the evidence files.
 	AgentIDEvidence string
+	// avatarMatch defers equipped-agent avatar matching off the synchronous
+	// projection path. Callers read the verdict via EquippedAgent.
+	avatarMatch *deferredAgentMatch
 	// Capture is the traversal's own capture record, verbatim. Its pixels
 	// are omitted by the collect side and live only in the evidence
 	// files; the payload keeps the navigation provenance (position,
 	// quality, lines, context, frame and visit identifiers).
 	Capture json.RawMessage
+}
+
+// EquippedAgent returns the accepted fairy numeric agent id and matcher
+// evidence for this observation. When ProjectDiscObservation deferred avatar
+// matching off the synchronous capture path, the first call evaluates the
+// matcher and memoizes the result for subsequent callers.
+func (o Observation) EquippedAgent() (int, string) {
+	if o.avatarMatch != nil {
+		return o.avatarMatch.resolve()
+	}
+	return o.AgentID, o.AgentIDEvidence
 }
 
 // observedLine is the persisted projection of one LineCrop: everything
@@ -99,6 +135,7 @@ func observedPayload(obs Observation) (json.RawMessage, error) {
 	for i, crop := range obs.Context {
 		context[i] = observedLine{Role: crop.Role, Source: crop.Source}
 	}
+	agentID, agentEvidence := obs.EquippedAgent()
 	raw, err := json.Marshal(struct {
 		Lines                 []observedLine  `json:"lines"`
 		Context               []observedLine  `json:"context,omitempty"`
@@ -108,8 +145,8 @@ func observedPayload(obs Observation) (json.RawMessage, error) {
 	}{
 		Lines:                 lines,
 		Context:               context,
-		EquippedAgentID:       obs.AgentID,
-		EquippedAgentEvidence: obs.AgentIDEvidence,
+		EquippedAgentID:       agentID,
+		EquippedAgentEvidence: agentEvidence,
 		Capture:               obs.Capture,
 	})
 	if err != nil {

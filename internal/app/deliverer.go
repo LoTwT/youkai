@@ -322,11 +322,23 @@ func (d *recordDeliverer) buildAdmitted(seq scan.Seq, observation any, timing *e
 		// the structured validation.
 		Quality: record.QualityNotEvaluated,
 	}
-	observed, err := observedPayloadOf(observation)
-	if err != nil {
-		return item, nil, err
+	var avatarDone chan struct{}
+	if obs, ok := observation.(Observation); ok && obs.avatarMatch != nil {
+		// Overlap deferred avatar matching with PNG evidence encoding while
+		// still sealing observedPayload at admission time.
+		avatarDone = make(chan struct{})
+		go func(m *deferredAgentMatch) {
+			defer close(avatarDone)
+			m.resolve()
+		}(obs.avatarMatch)
 	}
-	item.Observed = observed
+	if avatarDone == nil {
+		observed, err := observedPayloadOf(observation)
+		if err != nil {
+			return item, nil, err
+		}
+		item.Observed = observed
+	}
 
 	var evidence []record.EvidenceFile
 	var evErr error
@@ -365,6 +377,14 @@ func (d *recordDeliverer) buildAdmitted(seq scan.Seq, observation any, timing *e
 		if useBatch {
 			d.writeEvidenceBatch(store, batch, timing, add)
 		}
+	}
+	if avatarDone != nil {
+		<-avatarDone
+		observed, err := observedPayloadOf(observation)
+		if err != nil {
+			return item, evidence, err
+		}
+		item.Observed = observed
 	}
 	return item, evidence, evErr
 }

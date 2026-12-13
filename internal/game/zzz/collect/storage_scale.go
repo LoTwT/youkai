@@ -376,6 +376,101 @@ func (r *canonicalResampler) resampleRect(src, dst *image.RGBA, dstRect image.Re
 	r.resampleRectGeneric(src, dst, dstRect)
 }
 
+// resampleRects resamples a slice of destination rectangles from src into dst.
+// For the 4:3 fast path on sparse tiles (such as storageTiles, where
+// ListViewport is large and the right-side detail tiles are small), small tiles
+// that do not overlap any large tile run concurrently in the same worker batch
+// as the large tile's horizontal strips so right-side resampling overlaps with
+// ListViewport without any concurrent writes to shared pixels.
+func (r *canonicalResampler) resampleRects(src, dst *image.RGBA, rects []image.Rectangle) {
+	if len(rects) == 0 {
+		return
+	}
+	if !r.fast4to3 || len(rects) == 1 {
+		for _, rect := range rects {
+			r.resampleRect(src, dst, rect)
+		}
+		return
+	}
+	resampleRects4to3(src, dst, rects)
+}
+
+func rectsOverlapAny(r image.Rectangle, others []image.Rectangle) bool {
+	for _, o := range others {
+		if r.Overlaps(o) {
+			return true
+		}
+	}
+	return false
+}
+
+func resampleRects4to3(src, dst *image.RGBA, rects []image.Rectangle) {
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers <= 1 {
+		for _, rect := range rects {
+			resampleStrip4to3(src, dst, rect.Min.X, rect.Max.X, rect.Min.Y, rect.Max.Y)
+		}
+		return
+	}
+	var large, small, overlapSmall []image.Rectangle
+	for _, rect := range rects {
+		w, h := rect.Dx(), rect.Dy()
+		if w*h >= 49152 && h >= 64 {
+			large = append(large, rect)
+		} else {
+			small = append(small, rect)
+		}
+	}
+	if len(large) == 0 {
+		for _, rect := range small {
+			resampleStrip4to3(src, dst, rect.Min.X, rect.Max.X, rect.Min.Y, rect.Max.Y)
+		}
+		return
+	}
+	// Separate any small tile that overlaps a large tile (e.g. SortLabel's
+	// 35x17 corner with ListViewport) so parallel workers never write the same
+	// destination bytes concurrently.
+	disjointSmall := small[:0]
+	for _, rect := range small {
+		if rectsOverlapAny(rect, large) {
+			overlapSmall = append(overlapSmall, rect)
+		} else {
+			disjointSmall = append(disjointSmall, rect)
+		}
+	}
+	if len(disjointSmall) == 0 {
+		for _, rect := range large {
+			resampleRect4to3(src, dst, rect)
+		}
+		for _, rect := range overlapSmall {
+			resampleStrip4to3(src, dst, rect.Min.X, rect.Max.X, rect.Min.Y, rect.Max.Y)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, rect := range disjointSmall {
+			resampleStrip4to3(src, dst, rect.Min.X, rect.Max.X, rect.Min.Y, rect.Max.Y)
+		}
+	}()
+	stripWorkers := workers - 1
+	if stripWorkers < 1 {
+		stripWorkers = 1
+	}
+	for _, rect := range large {
+		resampleRect4to3WithWorkers(src, dst, rect, stripWorkers)
+	}
+	wg.Wait()
+	for _, rect := range overlapSmall {
+		resampleStrip4to3(src, dst, rect.Min.X, rect.Max.X, rect.Min.Y, rect.Max.Y)
+	}
+}
+
 func (r *canonicalResampler) resampleRectGeneric(src, dst *image.RGBA, dstRect image.Rectangle) {
 	w := dstRect.Dx()
 	cacheRows := r.maxYTaps
@@ -479,12 +574,16 @@ func acquire4to3RowBufs(rowElems int) (*[]uint16, []uint16, []uint16) {
 // [1/4,3/4], which matches resampleRectGeneric bit-for-bit across all 256^4
 // RGBA inputs while eliminating tap lookups, allocations, and single-core bottlenecks.
 func resampleRect4to3(src, dst *image.RGBA, dstRect image.Rectangle) {
-	w := dstRect.Dx()
-	h := dstRect.Dy()
 	workers := runtime.GOMAXPROCS(0)
 	if workers > 8 {
 		workers = 8
 	}
+	resampleRect4to3WithWorkers(src, dst, dstRect, workers)
+}
+
+func resampleRect4to3WithWorkers(src, dst *image.RGBA, dstRect image.Rectangle, workers int) {
+	w := dstRect.Dx()
+	h := dstRect.Dy()
 	if maxByRows := h / 32; workers > maxByRows {
 		workers = maxByRows
 	}
@@ -751,6 +850,9 @@ func wrapCanonicalSession(sess platform.Session, native, canonical image.Point) 
 		canonical: canonical,
 		resampler: newCanonicalResampler(native, canonical),
 	}
+	if base.remembersNative() {
+		base.initNativeLineRegions()
+	}
 	rf, hasRegion := sess.(platform.RegionFramer)
 	srf, hasSparse := sess.(platform.SparseRegionFramer)
 	switch {
@@ -771,14 +873,39 @@ type nativeLineProvider interface {
 	nativeLinesFor(frameID uint64, canonical []LineRegion) (*image.RGBA, image.Rectangle, []LineRegion, bool)
 }
 
+type nativeLineSnapshot struct {
+	id      uint64
+	content image.Rectangle
+	img     *image.RGBA
+	covered []image.Rectangle
+}
+
+func (s *nativeLineSnapshot) coversRegion(r image.Rectangle) bool {
+	if s.img == nil || r.Empty() || !r.In(s.img.Bounds()) {
+		return false
+	}
+	for _, c := range s.covered {
+		if r.In(c) {
+			return true
+		}
+	}
+	return false
+}
+
 type canonicalSessionView struct {
 	inner     SessionView
 	native    image.Point
 	canonical image.Point
 	resampler *canonicalResampler
 
+	nativeLineRects  []image.Rectangle
+	nativeLineBounds image.Rectangle
+
+	scratchMu     sync.Mutex
+	nativeScratch []byte
+
 	mu          sync.Mutex
-	nativeRing  [nativeSnapshotCapacity]platform.Frame
+	nativeRing  [nativeSnapshotCapacity]nativeLineSnapshot
 	nativeIndex int
 }
 
@@ -786,19 +913,68 @@ func (v *canonicalSessionView) remembersNative() bool {
 	return v.native.X > v.canonical.X && v.native.Y > v.canonical.Y
 }
 
+func (v *canonicalSessionView) initNativeLineRegions() {
+	layout := StorageLayout()
+	rects := make([]image.Rectangle, 0, len(layout.DetailLines))
+	var bounds image.Rectangle
+	for _, line := range layout.DetailLines {
+		r := scaleCanonicalRect(line.Rect, v.canonical, v.native)
+		if r.Empty() {
+			continue
+		}
+		rects = append(rects, r)
+		bounds = bounds.Union(r)
+	}
+	v.nativeLineRects = rects
+	v.nativeLineBounds = bounds
+}
+
+// rememberNative copies only the compact native OCR detail-line bands (~510 KB
+// at 2K) into a reused ring slot so the 10.5-14.7 MB native frame is never
+// pinned in memory and caller scratch buffers can be safely reused.
 func (v *canonicalSessionView) rememberNative(f platform.Frame) {
-	if !v.remembersNative() || f.ID == 0 || f.Image == nil {
+	if !v.remembersNative() || f.ID == 0 || f.Image == nil || v.nativeLineBounds.Empty() {
+		return
+	}
+	wantNative := image.Rectangle{Max: v.native}
+	if f.Content != wantNative {
 		return
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	for i := range v.nativeRing {
-		if v.nativeRing[i].ID == f.ID {
+		if v.nativeRing[i].id == f.ID {
 			return
 		}
 	}
-	v.nativeRing[v.nativeIndex] = f
+	slot := &v.nativeRing[v.nativeIndex]
+	slot.covered = slot.covered[:0]
+	for _, r := range v.nativeLineRects {
+		if f.CoversRegion(r) {
+			slot.covered = append(slot.covered, r)
+		}
+	}
+	if len(slot.covered) == 0 {
+		return
+	}
+	if slot.img == nil || slot.img.Bounds() != v.nativeLineBounds {
+		slot.img = image.NewRGBA(v.nativeLineBounds)
+	}
+	for _, r := range slot.covered {
+		copyRGBARect(slot.img, f.Image, r)
+	}
+	slot.id = f.ID
+	slot.content = f.Content
 	v.nativeIndex = (v.nativeIndex + 1) % len(v.nativeRing)
+}
+
+func copyRGBARect(dst, src *image.RGBA, r image.Rectangle) {
+	rowBytes := r.Dx() * 4
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		dOff := dst.PixOffset(r.Min.X, y)
+		sOff := src.PixOffset(r.Min.X, y)
+		copy(dst.Pix[dOff:dOff+rowBytes], src.Pix[sOff:sOff+rowBytes])
+	}
 }
 
 func (v *canonicalSessionView) nativeLinesFor(frameID uint64, canonical []LineRegion) (*image.RGBA, image.Rectangle, []LineRegion, bool) {
@@ -806,19 +982,19 @@ func (v *canonicalSessionView) nativeLinesFor(frameID uint64, canonical []LineRe
 		return nil, image.Rectangle{}, nil, false
 	}
 	v.mu.Lock()
-	var snap platform.Frame
+	var snap nativeLineSnapshot
 	for i := range v.nativeRing {
-		if v.nativeRing[i].ID == frameID {
+		if v.nativeRing[i].id == frameID {
 			snap = v.nativeRing[i]
 			break
 		}
 	}
 	v.mu.Unlock()
-	if snap.Image == nil {
+	if snap.img == nil {
 		return nil, image.Rectangle{}, nil, false
 	}
 	nativeContent := image.Rectangle{Max: v.native}
-	if snap.Content != nativeContent {
+	if snap.content != nativeContent {
 		return nil, image.Rectangle{}, nil, false
 	}
 	// Drive-storage LineName spans x=1405..1835 so PixelMatcher's
@@ -836,12 +1012,12 @@ func (v *canonicalSessionView) nativeLinesFor(frameID uint64, canonical []LineRe
 			rect.Max.X = storageNativeLineNameMaxX
 		}
 		r := scaleCanonicalRect(rect, v.canonical, v.native)
-		if r.Empty() || !snap.CoversRegion(r) {
+		if r.Empty() || !snap.coversRegion(r) {
 			return nil, image.Rectangle{}, nil, false
 		}
 		scaled[i] = LineRegion{Role: line.Role, Rect: r}
 	}
-	return snap.Image, nativeContent, scaled, true
+	return snap.img, nativeContent, scaled, true
 }
 
 func scaleCanonicalRect(r image.Rectangle, canonical, native image.Point) image.Rectangle {
@@ -970,10 +1146,25 @@ func (v *canonicalSessionView) frameRegions(ctx context.Context, srf platform.Sp
 		nativeRegions[i] = v.resampler.supportRect(r)
 		canonicalBounds = canonicalBounds.Union(r)
 	}
+	if bsrf, ok := srf.(platform.BufferedSparseRegionFramer); ok {
+		v.scratchMu.Lock()
+		defer v.scratchMu.Unlock()
+		var f platform.Frame
+		var err error
+		f, v.nativeScratch, err = bsrf.FrameRegionsInto(ctx, req, nativeRegions, v.nativeScratch)
+		if err != nil {
+			return f, err
+		}
+		return v.finishSparseFrame(f, nativeRegions, regions, canonicalBounds, canonicalRect)
+	}
 	f, err := srf.FrameRegions(ctx, req, nativeRegions)
 	if err != nil {
 		return f, err
 	}
+	return v.finishSparseFrame(f, nativeRegions, regions, canonicalBounds, canonicalRect)
+}
+
+func (v *canonicalSessionView) finishSparseFrame(f platform.Frame, nativeRegions, regions []image.Rectangle, canonicalBounds, canonicalRect image.Rectangle) (platform.Frame, error) {
 	wantNative := image.Rectangle{Max: v.native}
 	if f.Content != wantNative {
 		return platform.Frame{}, platform.NewFault(platform.CodeFrameConfigMismatch,
@@ -987,9 +1178,7 @@ func (v *canonicalSessionView) frameRegions(ctx context.Context, srf platform.Sp
 	}
 	v.rememberNative(f)
 	dst := image.NewRGBA(canonicalBounds)
-	for _, r := range regions {
-		v.resampler.resampleRect(f.Image, dst, r)
-	}
+	v.resampler.resampleRects(f.Image, dst, regions)
 	f.Image = dst
 	f.Content = canonicalRect
 	if len(regions) > 1 {

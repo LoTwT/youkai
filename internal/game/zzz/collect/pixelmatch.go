@@ -55,7 +55,8 @@ func newPixelMatcher(l Layout, c Calibration, settings storageconfig.Config) *Pi
 	}
 	if m.valid && settings.FocusedDetail && l.Page == PageDriveStorage {
 		m.storageReads = l.ReadRegions()
-		var header, detail image.Rectangle
+		var header image.Rectangle
+		var right []image.Rectangle
 		for _, r := range m.storageReads {
 			m.storageEvidence = m.storageEvidence.Union(r)
 			if r.Empty() || r.In(l.ListViewport) {
@@ -64,16 +65,61 @@ func newPixelMatcher(l Layout, c Calibration, settings storageconfig.Config) *Pi
 			if r.Max.X <= l.ListViewport.Max.X {
 				header = header.Union(r)
 			} else {
-				detail = detail.Union(r)
+				right = append(right, r)
 			}
 		}
-		for _, tile := range []image.Rectangle{header, l.ListViewport, detail} {
-			if !tile.Empty() {
-				m.storageTiles = append(m.storageTiles, tile)
+		if !header.Empty() {
+			m.storageTiles = append(m.storageTiles, header)
+		}
+		if !l.ListViewport.Empty() {
+			m.storageTiles = append(m.storageTiles, l.ListViewport)
+		}
+		rightTiles := compactRectTiles(right, 12, 6)
+		// Place a detail-line tile last so tests dropping the final tile
+		// continue to exercise missing detail coverage.
+		if len(l.DetailLines) > 0 {
+			lastLine := l.DetailLines[len(l.DetailLines)-1].Rect
+			for i, tile := range rightTiles {
+				if !lastLine.Empty() && lastLine.In(tile) && i != len(rightTiles)-1 {
+					rightTiles[i], rightTiles[len(rightTiles)-1] = rightTiles[len(rightTiles)-1], rightTiles[i]
+					break
+				}
+			}
+		}
+		m.storageTiles = append(m.storageTiles, rightTiles...)
+	}
+	return m
+}
+
+// compactRectTiles merges overlapping or nearby rectangles within (padX, padY)
+// into disjoint tiles so sparse captures and high-resolution downsampling skip
+// empty background space while still covering every original rectangle whole.
+func compactRectTiles(rects []image.Rectangle, padX, padY int) []image.Rectangle {
+	var tiles []image.Rectangle
+	for _, r := range rects {
+		if r.Empty() {
+			continue
+		}
+		tiles = append(tiles, r)
+	}
+	for merged := true; merged; {
+		merged = false
+		for i := 0; i < len(tiles) && !merged; i++ {
+			expanded := image.Rect(
+				tiles[i].Min.X-padX, tiles[i].Min.Y-padY,
+				tiles[i].Max.X+padX, tiles[i].Max.Y+padY,
+			)
+			for j := i + 1; j < len(tiles); j++ {
+				if expanded.Overlaps(tiles[j]) {
+					tiles[i] = tiles[i].Union(tiles[j])
+					tiles = append(tiles[:j], tiles[j+1:]...)
+					merged = true
+					break
+				}
 			}
 		}
 	}
-	return m
+	return tiles
 }
 
 // frameFits reports whether the frame is the calibrated display

@@ -701,6 +701,82 @@ func TestWinRegionUsesDIBWithoutDXGI(t *testing.T) {
 	}
 }
 
+type fakeBufferedDesktopRegions struct {
+	fakeDesktopRegions
+	intoCalls int
+	lastDst   []byte
+}
+
+func (d *fakeBufferedDesktopRegions) CaptureRegionsInto(_ context.Context, geo windows.ClientGeometry, tiles []windows.PixelRect, after time.Time, dst []byte) (windows.RegionCaptureResult, error) {
+	d.intoCalls++
+	d.lastDst = dst
+	d.tiles, d.after = tiles, after
+	now := time.Now()
+	result := windows.RegionCaptureResult{
+		Meta: windows.CaptureMeta{RequestedAt: now.Add(-time.Millisecond), CompletedAt: now},
+	}
+	if d.err != nil {
+		return result, d.err
+	}
+	w, h := geo.Client.Dx(), geo.Client.Dy()
+	need := w * h * 4
+	if len(dst) != need {
+		dst = make([]byte, need)
+	}
+	dst[0] = byte(d.intoCalls)
+	result.Image = &windows.CapturedImage{Pixels: dst, Width: w, Height: h, Stride: w * 4}
+	return result, nil
+}
+
+func TestWinFrameRegionsIntoReusesBufferAndPreservesOnFallback(t *testing.T) {
+	w := newWinWorld(t)
+	dxgi := &fakeBufferedDesktopRegions{}
+	dib := &fakeWinRegionDIB{}
+	w.adapter.natives.NewDesktopRegionCapture = func() windows.DesktopRegionCapture { return dxgi }
+	w.adapter.natives.NewRegionDIBCapture = func() *windows.DIBCapture { return windows.NewDIBCapture(dib) }
+	ctx := context.Background()
+	session, err := w.adapter.Open(ctx, w.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	bsrf, ok := session.(BufferedSparseRegionFramer)
+	if !ok {
+		t.Fatal("winSession must implement BufferedSparseRegionFramer")
+	}
+	regions := []image.Rectangle{image.Rect(30, 40, 40, 50), image.Rect(61, 72, 71, 82)}
+	f1, buf, err := bsrf.FrameRegionsInto(ctx, FrameRequest{}, regions, nil)
+	if err != nil {
+		t.Fatalf("first FrameRegionsInto: %v", err)
+	}
+	if f1.CaptureBackend != "dxgi" || len(buf) == 0 || &f1.Image.Pix[0] != &buf[0] {
+		t.Fatalf("first call did not populate scratch buffer: backend=%q len=%d", f1.CaptureBackend, len(buf))
+	}
+	firstAddr := &buf[0]
+
+	f2, buf2, err := bsrf.FrameRegionsInto(ctx, FrameRequest{}, regions, buf)
+	if err != nil {
+		t.Fatalf("second FrameRegionsInto: %v", err)
+	}
+	if &buf2[0] != firstAddr || &f2.Image.Pix[0] != firstAddr || dxgi.intoCalls != 2 {
+		t.Fatalf("second call reallocated scratch buffer or bypassed CaptureRegionsInto (intoCalls=%d)", dxgi.intoCalls)
+	}
+
+	// Fallback to DIB must allocate its own frame while returning the scratch buffer intact.
+	dxgi.err = windows.ErrDesktopFrameIdle
+	fb, buf3, err := bsrf.FrameRegionsInto(ctx, FrameRequest{}, regions, buf2)
+	if err != nil {
+		t.Fatalf("fallback FrameRegionsInto: %v", err)
+	}
+	if fb.CaptureBackend != "gdi-dib" || !fb.CaptureFallback {
+		t.Fatalf("expected gdi-dib fallback, got backend=%q fallback=%t", fb.CaptureBackend, fb.CaptureFallback)
+	}
+	if &buf3[0] != firstAddr || &fb.Image.Pix[0] == firstAddr {
+		t.Fatal("fallback must keep caller scratch intact without aliasing DIB pixels")
+	}
+}
+
 func (w *winWorld) faultCount(code string) int {
 	w.faultsMu.Lock()
 	defer w.faultsMu.Unlock()

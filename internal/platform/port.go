@@ -128,6 +128,14 @@ type SparseRegionFramer interface {
 	FrameRegions(ctx context.Context, req FrameRequest, regions []image.Rectangle) (Frame, error)
 }
 
+// BufferedSparseRegionFramer is an optional extension of SparseRegionFramer
+// that writes sparse region pixels into a caller-owned scratch buffer when the
+// capture backend supports it. Callers must consume or copy pixels out of the
+// returned frame before reusing the returned buffer on a subsequent capture.
+type BufferedSparseRegionFramer interface {
+	FrameRegionsInto(ctx context.Context, req FrameRequest, regions []image.Rectangle, buf []byte) (Frame, []byte, error)
+}
+
 // Activator is an optional Session capability: bring the locked target
 // application to the foreground. A user-initiated scan calls it once
 // before waiting for readiness, so the user does not have to click back

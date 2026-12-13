@@ -18,11 +18,14 @@ import (
 // collect.Inventory because collect cannot import app (that would cycle).
 //
 // The context includes the detail and list equipped-agent avatars. When
-// the traversal confirmed an equipped state, the projection matches those
-// two crops against the embedded fairy avatars and carries the accepted
-// fairy numeric id plus the matcher's evidence. A missing, ambiguous or
-// low-confidence match leaves the id at zero, so the structured payload
-// writes agentId=null instead of guessing.
+// the traversal confirmed an equipped state and both avatar crops are
+// present, the projection binds a deferred matcher over those two small
+// copied crops so the collector goroutine stays off the ~30-40 ms matching
+// hot path (preserving same-row pre-click frame reuse); admission
+// persistence and recognition then resolve the cached verdict via
+// Observation.EquippedAgent. A missing, ambiguous or low-confidence match
+// leaves the id at zero, so the structured payload writes agentId=null
+// instead of guessing.
 //
 // Every region must lie inside the capture's content region. A region that
 // does not is a calibration or wiring error, not a disc to skip: the error
@@ -43,7 +46,7 @@ func ProjectDiscObservation(obs collect.Observation) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	agentID, agentEvidence := matchEquippedAgent(obs, context)
+	agentID, agentEvidence, avatarMatch := prepareEquippedAgentMatch(obs, context)
 	capture, err := json.Marshal(obs)
 	if err != nil {
 		return nil, fmt.Errorf("app: project disc observation: marshal capture: %w", err)
@@ -66,46 +69,58 @@ func ProjectDiscObservation(obs collect.Observation) (any, error) {
 		EquippedEvidence:   obs.EquippedEvidence,
 		AgentID:            agentID,
 		AgentIDEvidence:    agentEvidence,
+		avatarMatch:        avatarMatch,
 		Capture:            capture,
 	}, nil
 }
 
-// matchEquippedAgent runs the avatar matcher only when the traversal
-// confirmed equipment presence. Identity is deliberately not inferred for
-// unequipped or unresolved states, and a missing avatar crop is reported as
-// unavailable rather than matched against whatever pixels happen to be in
-// the context.
-func matchEquippedAgent(obs collect.Observation, context []LineCrop) (int, string) {
+// prepareEquippedAgentMatch validates equipment presence and avatar crops
+// immediately, returning a deferred matcher only when matching must evaluate
+// pixels. Identity is deliberately not inferred for unequipped or unresolved
+// states, and a missing avatar crop is reported immediately as unavailable.
+// The deferred closure captures only the small copied avatar crops and
+// geometry values, never the source frame.
+func prepareEquippedAgentMatch(obs collect.Observation, context []LineCrop) (int, string, *deferredAgentMatch) {
 	if obs.EquippedState != collect.EquippedStateEquipped {
-		return 0, "agent avatar match not evaluated: the equipment state is not equipped"
+		return 0, "agent avatar match not evaluated: the equipment state is not equipped", nil
 	}
 	detail, ok := contextCrop(context, collect.LineDetailAvatar)
 	if !ok {
-		return 0, "agent avatar match unavailable: the capture has no detail avatar crop"
+		return 0, "agent avatar match unavailable: the capture has no detail avatar crop", nil
 	}
 	list, ok := contextCrop(context, collect.LineListAvatar)
 	if !ok {
-		return 0, "agent avatar match unavailable: the capture has no list avatar crop"
+		return 0, "agent avatar match unavailable: the capture has no list avatar crop", nil
 	}
 	if obs.AvatarMatch != nil {
 		detailRegion, ok := contextRegion(obs.Context, collect.LineDetailAvatar)
 		if !ok {
-			return 0, "agent avatar match unavailable: the capture has no detail avatar region"
+			return 0, "agent avatar match unavailable: the capture has no detail avatar region", nil
 		}
 		listRegion, ok := contextRegion(obs.Context, collect.LineListAvatar)
 		if !ok {
-			return 0, "agent avatar match unavailable: the capture has no list avatar region"
+			return 0, "agent avatar match unavailable: the capture has no list avatar region", nil
 		}
 		opts := agentavatars.MatchOptions{
 			Detail:       toCropGeometry(obs.AvatarMatch.Detail, detailRegion.Rect),
 			List:         toCropGeometry(obs.AvatarMatch.List, listRegion.Rect),
 			IncludeSkins: obs.AvatarMatch.IncludeSkins,
 		}
-		res := agentavatars.MatchWithOptions(detail.Image, list.Image, opts)
-		return res.AgentID, res.Evidence
+		detailImg, listImg := detail.Image, list.Image
+		return 0, "", &deferredAgentMatch{
+			run: func() (int, string) {
+				res := agentavatars.MatchWithOptions(detailImg, listImg, opts)
+				return res.AgentID, res.Evidence
+			},
+		}
 	}
-	res := agentavatars.Match(detail.Image, list.Image)
-	return res.AgentID, res.Evidence
+	detailImg, listImg := detail.Image, list.Image
+	return 0, "", &deferredAgentMatch{
+		run: func() (int, string) {
+			res := agentavatars.Match(detailImg, listImg)
+			return res.AgentID, res.Evidence
+		},
+	}
 }
 
 func contextRegion(regions []collect.LineRegion, role string) (collect.LineRegion, bool) {
