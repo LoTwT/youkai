@@ -913,18 +913,22 @@ func TestAgentSkinAvatarsCatalog(t *testing.T) {
 			seen[s] = agent.ID
 		}
 	}
-	if agentsWithSkins != 21 || totalSkins != 27 {
-		t.Fatalf("skin catalog = %d skins across %d agents, want 27 across 21", totalSkins, agentsWithSkins)
+	if agentsWithSkins != 23 || totalSkins != 29 {
+		t.Fatalf("skin catalog = %d skins across %d agents, want 29 across 23", totalSkins, agentsWithSkins)
 	}
 	for id := range agentSkinAvatars {
 		if _, ok := LookupAgentByID(id); !ok {
 			t.Fatalf("agentSkinAvatars references unknown agent id %d", id)
 		}
 	}
-	// Upstream-absent skins (1601_01 Sunbringer, 1661_01 Robin) stay omitted.
-	for _, omitted := range []int{1601, 1661} {
-		if got := AgentSkinAvatars(omitted); got != nil {
-			t.Fatalf("AgentSkinAvatars(%d) = %v, want nil", omitted, got)
+	// Enka-sourced 3.4 skins (1601_01 Sunbringer, 1661_01 Robin) are included.
+	for id, want := range map[int]string{
+		1601: "IconRoleCircle1601_01",
+		1661: "IconRoleCircle1661_01",
+	} {
+		got := AgentSkinAvatars(id)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("AgentSkinAvatars(%d) = %v, want [%s]", id, got, want)
 		}
 	}
 	// Returned slice must be a defensive copy.

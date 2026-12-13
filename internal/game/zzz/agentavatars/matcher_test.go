@@ -16,10 +16,10 @@ import (
 	"github.com/LoTwT/youkai/internal/game/zzz"
 )
 
-// TestEmbeddedAvatarCatalog pins the embedded set to the Nanoka 3.4
-// catalog: 65 default + 27 skin decodable 142x142 circular icons (92
-// total), one file per catalog association with no orphans, < 2 MiB total,
-// and no cross-AgentID duplicate masked portraits.
+// TestEmbeddedAvatarCatalog pins the embedded set to the 3.4 catalog:
+// 65 default + 29 skin decodable 142x142 circular icons (94 total), one file
+// per catalog association with no orphans, < 2 MiB total, and no cross-AgentID
+// duplicate masked portraits.
 func TestEmbeddedAvatarCatalog(t *testing.T) {
 	agents := zzz.Agents()
 	if len(agents) != 65 {
@@ -57,10 +57,10 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 			skinCount++
 		}
 	}
-	if skinCount != 27 {
-		t.Fatalf("skin asset count = %d, want 27", skinCount)
+	if skinCount != 29 {
+		t.Fatalf("skin asset count = %d, want 29", skinCount)
 	}
-	const wantTotal = 65 + 27
+	const wantTotal = 65 + 29
 	if got := EmbeddedAssetCount(); got != wantTotal {
 		t.Fatalf("embedded files = %d, want %d", got, wantTotal)
 	}
@@ -75,6 +75,23 @@ func TestEmbeddedAvatarCatalog(t *testing.T) {
 		t.Fatalf("unexpected cross-AgentID duplicate embedded portraits: fixed=%v legacy=%v",
 			m.crossIDPeers, m.legacyCrossIDPeers)
 	}
+	var maxCross float64
+	var maxA, maxB string
+	for i := 0; i < len(m.assets); i++ {
+		for j := i + 1; j < len(m.assets); j++ {
+			if m.assets[i].id == m.assets[j].id {
+				continue
+			}
+			if corr := dotFloat32(m.assets[i].packed, m.assets[j].packed) / 4; corr > maxCross {
+				maxCross = corr
+				maxA, maxB = m.assets[i].name, m.assets[j].name
+			}
+		}
+	}
+	if maxCross >= FixedMinSideScore {
+		t.Fatalf("cross-AgentID template correlation %.4f (%s vs %s) >= FixedMinSideScore %.2f", maxCross, maxA, maxB, FixedMinSideScore)
+	}
+	t.Logf("max cross-AgentID pairwise correlation across %d templates: %.4f (%s vs %s)", len(m.assets), maxCross, maxA, maxB)
 
 	entries, err := embedded.ReadDir(assetDir)
 	if err != nil {
@@ -191,10 +208,10 @@ func TestFixedGeometryMatchesAllDefaultsAndSkins(t *testing.T) {
 			checked++
 		}
 	}
-	if checked != 92 {
-		t.Fatalf("checked %d portraits, want 92", checked)
+	if checked != 94 {
+		t.Fatalf("checked %d portraits, want 94", checked)
 	}
-	t.Logf("fixed-geometry 92-portrait check: min score %.3f (%s), min margin %.3f", minScore, minName, minMargin)
+	t.Logf("fixed-geometry 94-portrait check: min score %.3f (%s), min margin %.3f", minScore, minName, minMargin)
 }
 
 // TestFixedGeometrySelectionCornersBreakCircleBounds confirms that bright
