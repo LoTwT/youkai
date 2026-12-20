@@ -192,6 +192,58 @@ func TestCheckDiscDataReusesSlotMainRules(t *testing.T) {
 	}
 }
 
+func TestCheckDiscDataMainSubExclusionAndPositiveValues(t *testing.T) {
+	slot2AttackDisc := func(subUnit, mainValue, subValue string) zzz.DiscData {
+		data := reviewData()
+		slot := 2
+		mainAttr, mainU := "attack", "flat"
+		subAttr := "attack"
+		data.Slot = &slot
+		data.MainStat = &zzz.StatData{Attribute: &mainAttr, Value: &mainValue, Unit: &mainU}
+		data.Substats[0].Attribute = &subAttr
+		data.Substats[0].Value = &subValue
+		data.Substats[0].Unit = &subUnit
+		return data
+	}
+
+	hasBlocking := func(issues []zzz.Issue, field, code string) bool {
+		for _, issue := range issues {
+			if issue.Field == field && issue.Code == code && issue.Severity == zzz.SeverityError {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Slot 2 flat attack main + percent attack substat is valid.
+	if check := CheckDiscData(slot2AttackDisc("percent", "316", "9")); len(check.Blocking) != 0 ||
+		check.Validation.Status != zzz.ValidationPassed || !check.Confirmable() {
+		t.Fatalf("attack+flat main with attack+percent sub = %+v, want passed", check)
+	}
+
+	// Slot 2 flat attack main + flat attack substat is blocked.
+	check := CheckDiscData(slot2AttackDisc("flat", "316", "19"))
+	if !hasBlocking(check.Blocking, "substats[0]", zzz.CodeSubstatMatchesMain) ||
+		check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("attack+flat main with attack+flat sub = %+v, want blocking %s", check, zzz.CodeSubstatMatchesMain)
+	}
+
+	// Syntactic ValidDecimal("0") stays true, while business validation rejects zero values.
+	if !ValidDecimal("0") {
+		t.Fatal(`ValidDecimal("0") = false, want true for pure decimal syntax`)
+	}
+	check = CheckDiscData(slot2AttackDisc("percent", "0", "9"))
+	if !hasBlocking(check.Blocking, "mainStat", zzz.CodeAffixValueNotPositive) ||
+		check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("zero main stat = %+v, want blocking %s", check, zzz.CodeAffixValueNotPositive)
+	}
+	check = CheckDiscData(slot2AttackDisc("percent", "316", "0"))
+	if !hasBlocking(check.Blocking, "substats[0]", zzz.CodeAffixValueNotPositive) ||
+		check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("zero substat = %+v, want blocking %s", check, zzz.CodeAffixValueNotPositive)
+	}
+}
+
 func TestSaveItemRevisionPersistsEditAndNotifies(t *testing.T) {
 	svc, id := reviewService(t, nil, reviewItem(t, 1, reviewData()))
 	sub := svc.Subscribe()

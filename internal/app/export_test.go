@@ -845,3 +845,42 @@ func TestBuildUsableExportDoesNotReclassifyUnknownAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildUsableExportExcludesMainSubConflictAndZeroAffixValue(t *testing.T) {
+	none := zzz.CaptureState{ManagementState: zzz.ManagementNone, EquippedState: zzz.EquippedStateUnequipped}
+	slot2Disc := func(mainValue string, subAttr zzz.Attribute, subValue string, subUnit zzz.Unit) zzz.DiscRecord {
+		setID, level := 32900, 15
+		return zzz.DiscRecord{
+			SetID:    &setID,
+			Slot:     2,
+			Level:    &level,
+			MainStat: zzz.Stat{Attribute: zzz.AttrAttack, Value: mainValue, Unit: zzz.UnitFlat},
+			Substats: []zzz.Substat{
+				{Stat: zzz.Stat{Attribute: subAttr, Value: subValue, Unit: subUnit}, EnhancementRolls: intPtr(1)},
+				{Stat: zzz.Stat{Attribute: zzz.AttrCritRate, Value: "2.4", Unit: zzz.UnitPercent}, EnhancementRolls: intPtr(0)},
+			},
+		}
+	}
+
+	items := []record.ItemRecord{
+		exportStructuredItem(t, 1, record.QualityAutoAccepted,
+			slot2Disc("316", zzz.AttrAttack, "9", zzz.UnitPercent), none),
+		exportStructuredItem(t, 2, record.QualityAutoAccepted,
+			slot2Disc("316", zzz.AttrAttack, "19", zzz.UnitFlat), none),
+		exportStructuredItem(t, 3, record.QualityAutoAccepted,
+			slot2Disc("0", zzz.AttrAttack, "9", zzz.UnitPercent), none),
+		exportStructuredItem(t, 4, record.QualityAutoAccepted,
+			slot2Disc("316", zzz.AttrAttack, "0", zzz.UnitPercent), none),
+	}
+
+	export, err := BuildUsableExport(exportTestRecovery(items...))
+	if err != nil {
+		t.Fatalf("BuildUsableExport: %v", err)
+	}
+	if export.Summary.Captured != 4 || export.Summary.Included != 1 || export.Summary.Excluded != 3 {
+		t.Fatalf("summary = %+v, want captured 4 included 1 excluded 3", export.Summary)
+	}
+	if len(export.items) != 1 || export.items[0].Sequence != 1 {
+		t.Fatalf("included items = %+v, want only sequence 1", export.items)
+	}
+}

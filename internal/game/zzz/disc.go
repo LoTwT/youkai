@@ -118,6 +118,9 @@ const (
 	CodeAffixNameUnknown = "affixNameUnknown"
 	// CodeAffixValueInvalid: the value part is not a non-negative decimal.
 	CodeAffixValueInvalid = "affixValueInvalid"
+	// CodeAffixValueNotPositive: an affix's canonical value is zero rather
+	// than strictly greater than 0.
+	CodeAffixValueNotPositive = "affixValueNotPositive"
 	// CodeRollOutOfRange: the "+N" enhancement roll is outside 1–5.
 	CodeRollOutOfRange = "rollOutOfRange"
 	// CodeUnexpectedRoll: a main-stat line shows an enhancement roll.
@@ -126,6 +129,9 @@ const (
 	CodeMainStatNotAllowed = "mainStatNotAllowed"
 	// CodeSubstatNotAllowed: the affix is not one of the ten substats.
 	CodeSubstatNotAllowed = "substatNotAllowed"
+	// CodeSubstatMatchesMain: a substat has the same attribute+unit as the
+	// main stat.
+	CodeSubstatMatchesMain = "substatMatchesMain"
 	// CodeSubstatDuplicated: an earlier substat has the same attribute+unit.
 	CodeSubstatDuplicated = "substatDuplicated"
 	// CodeTooManySubstats: more than four substat lines were read.
@@ -140,9 +146,10 @@ const (
 // roll (out-of-range rolls such as +0 or +6 are recognition anomalies,
 // kept as raw text with an issue), the rest is the value and a trailing
 // "%" selects the percent unit. Every cross-check — slot range, set
-// resolution, level 0–15 with denominator 15, the slot×main combination,
-// the ten substat kinds, at most four substats without a repeated
-// attribute+unit — fails loudly with an issue instead of guessing.
+// resolution, level 0–15 with denominator 15, positive affix values (> 0),
+// the slot×main combination, the ten substat kinds, at most four substats
+// without repeating an earlier substat or the main stat's attribute+unit —
+// fails loudly with an issue instead of guessing.
 func ParseDetail(lines DetailLines) (DiscRecord, []Issue) {
 	var rec DiscRecord
 	var issues []Issue
@@ -198,6 +205,8 @@ func ParseDetail(lines DetailLines) (DiscRecord, []Issue) {
 	}
 
 	// Main stat: no enhancement-roll field exists for main stats.
+	var mainAffix Affix
+	var hasMainAffix bool
 	split, problem := splitAffixLine(lines.Main)
 	switch {
 	case problem != nil:
@@ -207,7 +216,13 @@ func ParseDetail(lines DetailLines) (DiscRecord, []Issue) {
 			issues = append(issues, newIssue("mainStat", CodeUnexpectedRoll,
 				fmt.Sprintf("主词条行不应有强化档位：%q", lines.Main)))
 		}
-		if rec.Slot != 0 && !mainAffixAllowed(rec.Slot, Affix{split.attribute, split.unit}) {
+		if split.value == "0" {
+			issues = append(issues, newIssue("mainStat", CodeAffixValueNotPositive,
+				fmt.Sprintf("主词条数值必须大于 0：%q", lines.Main)))
+		}
+		mainAffix = Affix{split.attribute, split.unit}
+		hasMainAffix = true
+		if rec.Slot != 0 && !mainAffixAllowed(rec.Slot, mainAffix) {
 			issues = append(issues, newIssue("mainStat", CodeMainStatNotAllowed,
 				fmt.Sprintf("槽位 %d 不允许主词条 %s+%s：%q", rec.Slot, split.attribute, split.unit, lines.Main)))
 		}
@@ -231,9 +246,17 @@ func ParseDetail(lines DetailLines) (DiscRecord, []Issue) {
 			continue
 		}
 		identity := Affix{split.attribute, split.unit}
+		if split.value == "0" {
+			issues = append(issues, newIssue(field, CodeAffixValueNotPositive,
+				fmt.Sprintf("副词条数值必须大于 0：%q", text)))
+		}
 		if !subAffixAllowed(identity) {
 			issues = append(issues, newIssue(field, CodeSubstatNotAllowed,
 				fmt.Sprintf("副词条 %s+%s 不在十种合法类型内：%q", split.attribute, split.unit, text)))
+		}
+		if hasMainAffix && identity == mainAffix {
+			issues = append(issues, newIssue(field, CodeSubstatMatchesMain,
+				fmt.Sprintf("副词条 %s+%s 与主词条重复：%q", split.attribute, split.unit, text)))
 		}
 		if seen[identity] {
 			issues = append(issues, newIssue(field, CodeSubstatDuplicated,
