@@ -440,7 +440,9 @@ func reviewUnit(unit *string, field string, block, gap func(zzz.Issue)) bool {
 
 // reviewValue checks a present canonical decimal value. Pure decimal syntax
 // permits "0", while affix business validation requires values strictly
-// greater than 0.
+// greater than 0. It returns whether the value is syntactically canonical
+// and can still be synthesized for cross-field parser checks (including "0",
+// whose non-positive error is recorded in blocking here).
 func reviewValue(value *string, field string, block, gap func(zzz.Issue)) bool {
 	if value == nil || *value == "" {
 		gap(newReviewIssue(field, "valueUnavailable", "数值未读取，不能完成校验"))
@@ -454,7 +456,6 @@ func reviewValue(value *string, field string, block, gap func(zzz.Issue)) bool {
 	if *value == "0" {
 		block(newReviewIssue(field, zzz.CodeAffixValueNotPositive,
 			fmt.Sprintf("数值 %q 必须大于 0", *value)))
-		return false
 	}
 	return true
 }
@@ -474,6 +475,12 @@ func reviewValueLine(value, unit *string) string {
 // remapParserIssue keeps a parser issue only for a line this validation
 // synthesized and maps a synthetic substat index back to the data index.
 func remapParserIssue(issue zzz.Issue, setSynth, levelSynth, mainSynth bool, origins []int) (zzz.Issue, bool) {
+	if issue.Code == zzz.CodeAffixValueNotPositive {
+		// reviewValue already recorded the blocking error for "0" values;
+		// dropping the parser's copy avoids a duplicate issue with synthetic
+		// detail-line wording.
+		return zzz.Issue{}, false
+	}
 	switch {
 	case issue.Field == "" || issue.Field == "setId" || issue.Field == "slot":
 		return issue, setSynth
