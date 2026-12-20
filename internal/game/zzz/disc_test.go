@@ -441,6 +441,27 @@ func TestParseDetailNegativeCases(t *testing.T) {
 			},
 		},
 		{
+			name:  "substat matches main stat same attribute and unit",
+			lines: DetailLines{Set: "河豚电音[2]", Level: "等级15/15", Main: "攻击力 316", Subs: []string{"攻击力 19", "暴击率 2.4%"}},
+			fields: []string{
+				"substats[0]", CodeSubstatMatchesMain,
+			},
+		},
+		{
+			name:  "main stat value zero",
+			lines: mainAndSubs("生命值 0", "攻击力 9%", "防御力 30", "穿透值 9", "暴击率 2.4%"),
+			fields: []string{
+				"mainStat", CodeAffixValueNotPositive,
+			},
+		},
+		{
+			name:  "substat value zero",
+			lines: mainAndSubs("生命值 2200", "暴击率 0.0%", "攻击力 9%", "防御力 30", "穿透值 9"),
+			fields: []string{
+				"substats[0]", CodeAffixValueNotPositive,
+			},
+		},
+		{
 			name:  "more than four substats",
 			lines: mainAndSubs("生命值 2200", "暴击率 2.4%", "攻击力 9%", "防御力 30", "穿透值 9", "异常精通 9"),
 			fields: []string{
@@ -714,6 +735,56 @@ func TestParseDetailLevelZero(t *testing.T) {
 	}
 	if rec.Level == nil || *rec.Level != 0 {
 		t.Fatalf("level = %v, want 0", rec.Level)
+	}
+}
+
+// TestParseDetailMainSubExclusionAndPositiveValues verifies that main/sub
+// mutual exclusion compares attribute+unit (allowing flat attack main with
+// percent attack substat) and that zero affix values fail structured
+// validation while keeping canonicalDecimal syntax unchanged.
+func TestParseDetailMainSubExclusionAndPositiveValues(t *testing.T) {
+	state := CaptureState{
+		ManagementState: ManagementNone,
+		EquippedState:   EquippedStateUnequipped,
+	}
+
+	okRec, okIssues := ParseDetail(DetailLines{
+		Set:   "如影相随[2]",
+		Level: "等级15/15",
+		Main:  "攻击力 316",
+		Subs:  []string{"攻击力 +2 9%", "暴击率 2.4%"},
+	})
+	if len(okIssues) != 0 {
+		t.Fatalf("flat attack main + percent attack sub produced issues: %+v", okIssues)
+	}
+	if structured := ToStructuredWithState(okRec, RarityS, state, okIssues); structured.Validation.Status != ValidationPassed {
+		t.Fatalf("flat attack main + percent attack sub validation = %+v, want passed", structured.Validation)
+	}
+
+	conflictRec, conflictIssues := ParseDetail(DetailLines{
+		Set:   "如影相随[2]",
+		Level: "等级15/15",
+		Main:  "攻击力 316",
+		Subs:  []string{"攻击力 19", "暴击率 2.4%"},
+	})
+	if !hasIssue(conflictIssues, "substats[0]", CodeSubstatMatchesMain) {
+		t.Fatalf("issues = %+v, want substats[0]/%s", conflictIssues, CodeSubstatMatchesMain)
+	}
+	if structured := ToStructuredWithState(conflictRec, RarityS, state, conflictIssues); structured.Validation.Status != ValidationFailed {
+		t.Fatalf("main/sub conflict validation = %+v, want failed", structured.Validation)
+	}
+
+	zeroRec, zeroIssues := ParseDetail(DetailLines{
+		Set:   "如影相随[2]",
+		Level: "等级15/15",
+		Main:  "攻击力 316",
+		Subs:  []string{"暴击率 0%", "防御力 30"},
+	})
+	if !hasIssue(zeroIssues, "substats[0]", CodeAffixValueNotPositive) {
+		t.Fatalf("issues = %+v, want substats[0]/%s", zeroIssues, CodeAffixValueNotPositive)
+	}
+	if structured := ToStructuredWithState(zeroRec, RarityS, state, zeroIssues); structured.Validation.Status != ValidationFailed {
+		t.Fatalf("zero substat validation = %+v, want failed", structured.Validation)
 	}
 }
 

@@ -185,12 +185,13 @@ func itemBySequence(rec *record.Recovery, sequence int64) (record.ItemRecord, bo
 }
 
 // CheckDiscData validates one current data object. Values that are
-// present must be canonical and resolve in the fixed catalog; missing
-// values stay explicit gaps rather than being coerced into a plausible
-// value. The cross-field rules of the detail parser — slot and main-stat
-// compatibility, the ten legal substats, duplicate substats — are reused
-// by feeding it a synthetic page, so this validation cannot drift from
-// the recognition-time rules.
+// present must be canonical, positive (> 0) for affixes, and resolve in
+// the fixed catalog; missing values stay explicit gaps rather than being
+// coerced into a plausible value. The cross-field rules of the detail
+// parser — slot and main-stat compatibility, the ten legal substats,
+// main/sub affix mutual exclusion and duplicate substats — are reused by
+// feeding it a synthetic page, so this validation cannot drift from the
+// recognition-time rules.
 func CheckDiscData(data zzz.DiscData) DataCheck {
 	var blocking, gaps, warnings []zzz.Issue
 	blockingSeen := make(map[string]struct{})
@@ -437,7 +438,11 @@ func reviewUnit(unit *string, field string, block, gap func(zzz.Issue)) bool {
 	}
 }
 
-// reviewValue checks a present canonical decimal value.
+// reviewValue checks a present canonical decimal value. Pure decimal syntax
+// permits "0", while affix business validation requires values strictly
+// greater than 0. It returns whether the value is syntactically canonical
+// and can still be synthesized for cross-field parser checks (including "0",
+// whose non-positive error is recorded in blocking here).
 func reviewValue(value *string, field string, block, gap func(zzz.Issue)) bool {
 	if value == nil || *value == "" {
 		gap(newReviewIssue(field, "valueUnavailable", "数值未读取，不能完成校验"))
@@ -447,6 +452,10 @@ func reviewValue(value *string, field string, block, gap func(zzz.Issue)) bool {
 		block(newReviewIssue(field, zzz.CodeAffixValueInvalid,
 			fmt.Sprintf("数值 %q 不是规范的非负十进制", *value)))
 		return false
+	}
+	if *value == "0" {
+		block(newReviewIssue(field, zzz.CodeAffixValueNotPositive,
+			fmt.Sprintf("数值 %q 必须大于 0", *value)))
 	}
 	return true
 }
@@ -466,6 +475,12 @@ func reviewValueLine(value, unit *string) string {
 // remapParserIssue keeps a parser issue only for a line this validation
 // synthesized and maps a synthetic substat index back to the data index.
 func remapParserIssue(issue zzz.Issue, setSynth, levelSynth, mainSynth bool, origins []int) (zzz.Issue, bool) {
+	if issue.Code == zzz.CodeAffixValueNotPositive {
+		// reviewValue already recorded the blocking error for "0" values;
+		// dropping the parser's copy avoids a duplicate issue with synthetic
+		// detail-line wording.
+		return zzz.Issue{}, false
+	}
 	switch {
 	case issue.Field == "" || issue.Field == "setId" || issue.Field == "slot":
 		return issue, setSynth

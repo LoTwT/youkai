@@ -52,4 +52,4 @@
 
 ## 3. 与 fairy 的边界
 
-`fairy` 仓库的包规范（`docs/specs/packages.md`）规定 `@randomplay/core` 负责计算，`@randomplay/data` 负责来源与标准化资料，私有 shared 维护共同契约。youkai 独立维护扫描能力、导出契约和发布节奏；复用 fairy 资料时只读取其公开、固定版本的数据制品，不依赖私有 shared，不修改 fairy。首版取用哪些资料见[架构字段校验](specs/scanner-architecture.md#字段校验范围与资料来源)。
+`fairy` 仓库现以 Rust workspace（`crates/`）维护计算与数据模型，并以 `data/raw/nanoka/<ver>/` 保存对应游戏版本的 Nanoka 原始数据快照。youkai 独立维护扫描能力、导出契约和发布节奏；复用 fairy 资料时只参照其公开、固定版本的数据快照与词条定义，不直接耦合 `crates/` 内部实现，不修改 fairy。首版取用哪些资料见[架构字段校验](specs/scanner-architecture.md#字段校验范围与资料来源)。

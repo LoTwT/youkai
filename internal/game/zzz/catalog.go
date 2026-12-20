@@ -7,16 +7,14 @@
 // The tables began as a one-time copy from the fairy repository at commit
 // 726c9116eced4c528f11a71f612807d29d8678a4 (Nanoka 3.2 snapshot, 60
 // agents and 30 drive-disc sets), taken 2026-10-18, and were extended
-// against Nanoka 3.4 (65 agents and 32 drive-disc sets):
+// against Nanoka 3.4 (65 agents and 32 drive-disc sets). Current fairy
+// sources live under:
 //
-//   - sets and agents: packages/data/integrated/drive-discs and
-//     packages/data/integrated/agents — the English detail name is the
-//     public identity (fairy consumption spec), the Chinese display name
-//     comes from details.zh.json, and the numeric source id is the fairy
-//     entity id;
-//   - main stats by slot and the ten substats:
-//     packages/data/definitions/attributes/drive-disc-affixes.json;
-//   - attribute identifiers: packages/shared/src/attributes.ts.
+//   - sets and agents: data/raw/nanoka/<ver>/ (numeric source id is the
+//     fairy entity id; Chinese display name and English alias come from
+//     the corresponding Nanoka locale files);
+//   - main stats by slot, the ten substats, and attribute definitions:
+//     crates/ (drive-disc affix and attribute definitions).
 //
 // The copy is deliberate and manual (architecture section 6): no JSON
 // resources, no generator script. When the game adds sets or agents,
@@ -75,7 +73,7 @@ type Agent struct {
 // name remains as a per-row comment and its derived key as the internal
 // alias.
 //
-// Name is the fairy details.zh.json name verbatim, except for set 33700
+// Name is the upstream Nanoka zh-CN name verbatim, except for set 33700
 // ("雪兔梦游仙境 "), whose upstream name carries a trailing space that is
 // trimmed here so exact-name lookups work.
 var sets = []Set{

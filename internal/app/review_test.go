@@ -192,6 +192,77 @@ func TestCheckDiscDataReusesSlotMainRules(t *testing.T) {
 	}
 }
 
+func TestCheckDiscDataMainSubExclusionAndPositiveValues(t *testing.T) {
+	slot2AttackDisc := func(subUnit, mainValue, subValue string) zzz.DiscData {
+		data := reviewData()
+		slot := 2
+		mainAttr, mainU := "attack", "flat"
+		subAttr := "attack"
+		data.Slot = &slot
+		data.MainStat = &zzz.StatData{Attribute: &mainAttr, Value: &mainValue, Unit: &mainU}
+		data.Substats[0].Attribute = &subAttr
+		data.Substats[0].Value = &subValue
+		data.Substats[0].Unit = &subUnit
+		return data
+	}
+
+	countBlocking := func(issues []zzz.Issue, field, code string) int {
+		n := 0
+		for _, issue := range issues {
+			if issue.Field == field && issue.Code == code && issue.Severity == zzz.SeverityError {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Slot 2 flat attack main + percent attack substat is valid.
+	if check := CheckDiscData(slot2AttackDisc("percent", "316", "9")); len(check.Blocking) != 0 ||
+		len(check.Gaps) != 0 || check.Validation.Status != zzz.ValidationPassed || !check.Confirmable() {
+		t.Fatalf("attack+flat main with attack+percent sub = %+v, want passed", check)
+	}
+
+	// Slot 2 flat attack main + flat attack substat is blocked.
+	check := CheckDiscData(slot2AttackDisc("flat", "316", "19"))
+	if countBlocking(check.Blocking, "substats[0]", zzz.CodeSubstatMatchesMain) != 1 ||
+		len(check.Gaps) != 0 || check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("attack+flat main with attack+flat sub = %+v, want single blocking %s and no gaps", check, zzz.CodeSubstatMatchesMain)
+	}
+
+	// Syntactic ValidDecimal("0") stays true, while business validation rejects
+	// zero values without inventing missing-field gaps or duplicating issues.
+	if !ValidDecimal("0") {
+		t.Fatal(`ValidDecimal("0") = false, want true for pure decimal syntax`)
+	}
+	check = CheckDiscData(slot2AttackDisc("percent", "0", "9"))
+	if countBlocking(check.Blocking, "mainStat", zzz.CodeAffixValueNotPositive) != 1 ||
+		len(check.Gaps) != 0 || check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("zero main stat = %+v, want single blocking %s and no gaps", check, zzz.CodeAffixValueNotPositive)
+	}
+	check = CheckDiscData(slot2AttackDisc("percent", "316", "0"))
+	if countBlocking(check.Blocking, "substats[0]", zzz.CodeAffixValueNotPositive) != 1 ||
+		len(check.Gaps) != 0 || check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("zero substat = %+v, want single blocking %s and no gaps", check, zzz.CodeAffixValueNotPositive)
+	}
+
+	// Cross-field main/sub exclusion still runs when either side has value "0",
+	// with no false missing-field gaps and no duplicate affixValueNotPositive.
+	check = CheckDiscData(slot2AttackDisc("flat", "0", "19"))
+	if countBlocking(check.Blocking, "mainStat", zzz.CodeAffixValueNotPositive) != 1 ||
+		countBlocking(check.Blocking, "substats[0]", zzz.CodeSubstatMatchesMain) != 1 ||
+		len(check.Gaps) != 0 || check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("zero main stat with matching flat substat = %+v, want both %s and %s without gaps",
+			check, zzz.CodeAffixValueNotPositive, zzz.CodeSubstatMatchesMain)
+	}
+	check = CheckDiscData(slot2AttackDisc("flat", "316", "0"))
+	if countBlocking(check.Blocking, "substats[0]", zzz.CodeAffixValueNotPositive) != 1 ||
+		countBlocking(check.Blocking, "substats[0]", zzz.CodeSubstatMatchesMain) != 1 ||
+		len(check.Gaps) != 0 || check.Validation.Status != zzz.ValidationFailed || check.Confirmable() {
+		t.Fatalf("zero matching flat substat = %+v, want both %s and %s without gaps",
+			check, zzz.CodeAffixValueNotPositive, zzz.CodeSubstatMatchesMain)
+	}
+}
+
 func TestSaveItemRevisionPersistsEditAndNotifies(t *testing.T) {
 	svc, id := reviewService(t, nil, reviewItem(t, 1, reviewData()))
 	sub := svc.Subscribe()
